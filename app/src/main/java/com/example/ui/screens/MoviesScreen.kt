@@ -57,7 +57,12 @@ import com.example.data.unlimplay.UnlimplayMedia
 import com.example.data.unlimplay.UnlimplayRepository
 import com.example.data.unlimplay.UnlimplayType
 import com.example.ui.components.ContinueWatchingGrid
+import com.example.data.tmdbembed.TmdbEmbedSource
+import com.example.data.unlimplay.UnlimplayCatalogCache
 import com.example.ui.components.NsrPlayRow
+import com.example.ui.components.TukiPlayRow
+import com.example.ui.components.UnlimplayRow
+import com.example.ui.components.VimeusRow
 import com.example.ui.components.NumberedPosterCard
 import com.example.ui.components.StandardPosterCard
 
@@ -83,12 +88,32 @@ fun MoviesScreen(
     val vimeusRepository = remember { VimeusRepository(context.applicationContext) }
     val unlimplayRepository = remember { UnlimplayRepository(context.applicationContext) }
     val nsrState by NsrPlayCatalogCache.state(NsrMediaType.MOVIE).collectAsState()
+    val homeProvider by repository.homeProvider.collectAsState()
+    val vimeusState by VimeusCatalogCache.state(VimeusType.MOVIE).collectAsState()
+    val tmdbState by UnlimplayCatalogCache.state(UnlimplayType.MOVIE).collectAsState()
+    var selectedTuki by remember { mutableStateOf<UnlimplayMedia?>(null) }
     var selectedNsr by remember { mutableStateOf<NsrMedia?>(null) }
     var selectedVimeus by remember { mutableStateOf<VimeusMedia?>(null) }
     var selectedUnlimplay by remember { mutableStateOf<UnlimplayMedia?>(null) }
 
-    LaunchedEffect(Unit) {
-        NsrPlayCatalogCache.ensureLoaded(context, NsrMediaType.MOVIE)
+    LaunchedEffect(homeProvider) {
+        when (homeProvider) {
+            "nsr" -> NsrPlayCatalogCache.ensureLoaded(context, NsrMediaType.MOVIE)
+            "vimeus" -> VimeusCatalogCache.ensureLoaded(context, VimeusType.MOVIE)
+            "unlimplay", "tukiplay" ->
+                UnlimplayCatalogCache.ensureLoaded(context, UnlimplayType.MOVIE)
+        }
+    }
+
+    selectedTuki?.let { media ->
+        TmdbEmbedDetailScreen(
+            source = TmdbEmbedSource.TUKIPLAY,
+            media = media,
+            repository = unlimplayRepository,
+            primaryColor = primaryColor,
+            onBack = { selectedTuki = null }
+        )
+        return
     }
 
     selectedUnlimplay?.let { media ->
@@ -178,7 +203,7 @@ fun MoviesScreen(
                 Spacer(modifier = Modifier.height(16.dp))
 
                 Text(
-                    text = "No hay películas cargadas",
+                    text = "No hay pelÃ­culas cargadas",
                     color = Color.White,
                     fontSize = 18.sp,
                     fontWeight = FontWeight.Bold
@@ -187,7 +212,7 @@ fun MoviesScreen(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "Tus películas de listas IPTV, cuentas Xtream y NSRPlay aparecerán aquí automáticamente.",
+                    text = "Tus pelÃ­culas de listas IPTV, cuentas Xtream y NSRPlay aparecerÃ¡n aquÃ­ automÃ¡ticamente.",
                     color = Color(0xFF8F9DAA),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,
@@ -253,25 +278,73 @@ fun MoviesScreen(
             }
         }
 
-        item {
-            NsrPlayRow(
-                title = "NSRPlay · Películas",
-                state = nsrState,
-                primaryColor = primaryColor,
-                watchedKeys = watchedNsr,
-                onItemClick = { selectedNsr = it },
-                onLoadMore = { NsrPlayCatalogCache.loadMore(context, NsrMediaType.MOVIE) },
-                onRetry = {
-                    NsrPlayCatalogCache.ensureLoaded(
-                        context = context,
-                        type = NsrMediaType.MOVIE,
-                        force = true
-                    )
-                }
-            )
+        when (homeProvider) {
+            "nsr" -> item {
+                NsrPlayRow(
+                    title = "NSRPlay Â· PelÃ­culas",
+                    state = nsrState,
+                    primaryColor = primaryColor,
+                    watchedKeys = watchedNsr,
+                    onItemClick = { selectedNsr = it },
+                    onLoadMore = { NsrPlayCatalogCache.loadMore(context, NsrMediaType.MOVIE) },
+                    onRetry = {
+                        NsrPlayCatalogCache.ensureLoaded(
+                            context = context,
+                            type = NsrMediaType.MOVIE,
+                            force = true
+                        )
+                    }
+                )
+            }
+            "vimeus" -> item {
+                VimeusRow(
+                    title = "Vimeus Â· PelÃ­culas",
+                    state = vimeusState,
+                    primaryColor = primaryColor,
+                    onItemClick = { selectedVimeus = it },
+                    onLoadMore = { VimeusCatalogCache.loadMore(context, VimeusType.MOVIE) },
+                    onRetry = {
+                        VimeusCatalogCache.ensureLoaded(
+                            context, VimeusType.MOVIE, force = true
+                        )
+                    }
+                )
+            }
+            "unlimplay" -> item {
+                UnlimplayRow(
+                    title = "Unlimplay Â· PelÃ­culas",
+                    state = tmdbState,
+                    primaryColor = primaryColor,
+                    onItemClick = { selectedUnlimplay = it },
+                    onLoadMore = {
+                        UnlimplayCatalogCache.loadMore(context, UnlimplayType.MOVIE)
+                    },
+                    onRetry = {
+                        UnlimplayCatalogCache.ensureLoaded(
+                            context, UnlimplayType.MOVIE, force = true
+                        )
+                    }
+                )
+            }
+            "tukiplay" -> item {
+                TukiPlayRow(
+                    title = "TukiPlay Â· PelÃ­culas",
+                    state = tmdbState,
+                    primaryColor = primaryColor,
+                    onItemClick = { selectedTuki = it },
+                    onLoadMore = {
+                        UnlimplayCatalogCache.loadMore(context, UnlimplayType.MOVIE)
+                    },
+                    onRetry = {
+                        UnlimplayCatalogCache.ensureLoaded(
+                            context, UnlimplayType.MOVIE, force = true
+                        )
+                    }
+                )
+            }
         }
 
-        // Section: "■ Destacadas hoy"
+        // Section: "â–  Destacadas hoy"
         if (movies.isNotEmpty()) {
             item {
                 Column {

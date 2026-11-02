@@ -57,7 +57,14 @@ import com.example.data.unlimplay.UnlimplayMedia
 import com.example.data.unlimplay.UnlimplayRepository
 import com.example.data.unlimplay.UnlimplayType
 import com.example.ui.components.ContinueWatchingGrid
+import com.example.data.tmdbembed.TmdbEmbedSource
+import com.example.data.unlimplay.UnlimplayCatalogCache
+import com.example.data.vimeus.VimeusCatalogCache
+import com.example.data.vimeus.VimeusType
 import com.example.ui.components.NsrPlayRow
+import com.example.ui.components.TukiPlayRow
+import com.example.ui.components.UnlimplayRow
+import com.example.ui.components.VimeusRow
 import com.example.ui.components.StandardPosterCard
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -85,13 +92,33 @@ fun SeriesScreen(
     val vimeusRepository = remember { VimeusRepository(context.applicationContext) }
     val unlimplayRepository = remember { UnlimplayRepository(context.applicationContext) }
     val nsrState by NsrPlayCatalogCache.state(NsrMediaType.SERIES).collectAsState()
+    val homeProvider by repository.homeProvider.collectAsState()
+    val vimeusState by VimeusCatalogCache.state(VimeusType.SERIES).collectAsState()
+    val tmdbState by UnlimplayCatalogCache.state(UnlimplayType.SERIES).collectAsState()
+    var selectedTuki by remember { mutableStateOf<UnlimplayMedia?>(null) }
     var selectedNsr by remember { mutableStateOf<NsrMedia?>(null) }
     var selectedVimeus by remember { mutableStateOf<VimeusMedia?>(null) }
     var selectedUnlimplay by remember { mutableStateOf<UnlimplayMedia?>(null) }
     var selectedSeries by remember { mutableStateOf<IptvSeries?>(null) }
 
-    LaunchedEffect(Unit) {
-        NsrPlayCatalogCache.ensureLoaded(context, NsrMediaType.SERIES)
+    LaunchedEffect(homeProvider) {
+        when (homeProvider) {
+            "nsr" -> NsrPlayCatalogCache.ensureLoaded(context, NsrMediaType.SERIES)
+            "vimeus" -> VimeusCatalogCache.ensureLoaded(context, VimeusType.SERIES)
+            "unlimplay", "tukiplay" ->
+                UnlimplayCatalogCache.ensureLoaded(context, UnlimplayType.SERIES)
+        }
+    }
+
+    selectedTuki?.let { media ->
+        TmdbEmbedDetailScreen(
+            source = TmdbEmbedSource.TUKIPLAY,
+            media = media,
+            repository = unlimplayRepository,
+            primaryColor = primaryColor,
+            onBack = { selectedTuki = null }
+        )
+        return
     }
 
     selectedSeries?.let { series ->
@@ -284,22 +311,70 @@ fun SeriesScreen(
             }
         }
 
-        item {
-            NsrPlayRow(
-                title = "NSRPlay · Series",
-                state = nsrState,
-                primaryColor = primaryColor,
-                watchedKeys = watchedNsr,
-                onItemClick = { selectedNsr = it },
-                onLoadMore = { NsrPlayCatalogCache.loadMore(context, NsrMediaType.SERIES) },
-                onRetry = {
-                    NsrPlayCatalogCache.ensureLoaded(
-                        context = context,
-                        type = NsrMediaType.SERIES,
-                        force = true
-                    )
-                }
-            )
+        when (homeProvider) {
+            "nsr" -> item {
+                NsrPlayRow(
+                    title = "NSRPlay · Series",
+                    state = nsrState,
+                    primaryColor = primaryColor,
+                    watchedKeys = watchedNsr,
+                    onItemClick = { selectedNsr = it },
+                    onLoadMore = { NsrPlayCatalogCache.loadMore(context, NsrMediaType.SERIES) },
+                    onRetry = {
+                        NsrPlayCatalogCache.ensureLoaded(
+                            context = context,
+                            type = NsrMediaType.SERIES,
+                            force = true
+                        )
+                    }
+                )
+            }
+            "vimeus" -> item {
+                VimeusRow(
+                    title = "Vimeus · Series",
+                    state = vimeusState,
+                    primaryColor = primaryColor,
+                    onItemClick = { selectedVimeus = it },
+                    onLoadMore = { VimeusCatalogCache.loadMore(context, VimeusType.SERIES) },
+                    onRetry = {
+                        VimeusCatalogCache.ensureLoaded(
+                            context, VimeusType.SERIES, force = true
+                        )
+                    }
+                )
+            }
+            "unlimplay" -> item {
+                UnlimplayRow(
+                    title = "Unlimplay · Series",
+                    state = tmdbState,
+                    primaryColor = primaryColor,
+                    onItemClick = { selectedUnlimplay = it },
+                    onLoadMore = {
+                        UnlimplayCatalogCache.loadMore(context, UnlimplayType.SERIES)
+                    },
+                    onRetry = {
+                        UnlimplayCatalogCache.ensureLoaded(
+                            context, UnlimplayType.SERIES, force = true
+                        )
+                    }
+                )
+            }
+            "tukiplay" -> item {
+                TukiPlayRow(
+                    title = "TukiPlay · Series",
+                    state = tmdbState,
+                    primaryColor = primaryColor,
+                    onItemClick = { selectedTuki = it },
+                    onLoadMore = {
+                        UnlimplayCatalogCache.loadMore(context, UnlimplayType.SERIES)
+                    },
+                    onRetry = {
+                        UnlimplayCatalogCache.ensureLoaded(
+                            context, UnlimplayType.SERIES, force = true
+                        )
+                    }
+                )
+            }
         }
 
         if (isGrouping) {

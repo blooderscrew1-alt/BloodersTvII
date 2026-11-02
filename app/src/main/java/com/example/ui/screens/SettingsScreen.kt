@@ -1,4 +1,4 @@
-package com.example.ui.screens
+﻿package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -80,6 +80,7 @@ fun SettingsScreen(
     val blockGamblingAds by repository.blockGamblingAds.collectAsState()
     val playerMode by repository.playerMode.collectAsState()
     val videoSources by repository.videoSources.collectAsState()
+    val homeProvider by repository.homeProvider.collectAsState()
 
     var cacheBytes by remember { mutableLongStateOf(SmartPlayerManager.getCacheSizeBytes(context)) }
     var newPinText by remember { mutableStateOf("") }
@@ -100,7 +101,7 @@ fun SettingsScreen(
                 .padding(horizontal = 18.dp, vertical = 12.dp)
         ) {
             Text(
-                text = "Ajustes y Personalización",
+                text = "Ajustes y PersonalizaciÃ³n",
                 color = Color.White,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold
@@ -190,8 +191,8 @@ fun SettingsScreen(
         // Section 2: Smart Cache & Low Speed Buffer Control
         item {
             SettingsCard(
-                title = "Sistema de Caché Inteligente y Buffer",
-                subtitle = "Reproducción fluida incluso en conexiones lentas o inestables.",
+                title = "Sistema de CachÃ© Inteligente y Buffer",
+                subtitle = "ReproducciÃ³n fluida incluso en conexiones lentas o inestables.",
                 icon = Icons.Default.Speed,
                 primaryColor = primaryColor
             ) {
@@ -259,7 +260,7 @@ fun SettingsScreen(
                             )
                             val sizeMb = cacheBytes / (1024 * 1024)
                             Text(
-                                text = "$sizeMb MB / 150 MB de caché optimizado",
+                                text = "$sizeMb MB / 150 MB de cachÃ© optimizado",
                                 color = primaryColor,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -279,7 +280,7 @@ fun SettingsScreen(
                         ) {
                             Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Limpiar Caché", fontSize = 11.sp)
+                            Text("Limpiar CachÃ©", fontSize = 11.sp)
                         }
                     }
                 }
@@ -289,8 +290,8 @@ fun SettingsScreen(
         // Section 3: Parental Control & PIN
         item {
             SettingsCard(
-                title = "Control Parental y Bloqueo de Categorías",
-                subtitle = "Protege categorías con un código PIN de 4 dígitos.",
+                title = "Control Parental y Bloqueo de CategorÃ­as",
+                subtitle = "Protege categorÃ­as con un cÃ³digo PIN de 4 dÃ­gitos.",
                 icon = Icons.Default.Lock,
                 primaryColor = primaryColor
             ) {
@@ -309,7 +310,7 @@ fun SettingsScreen(
                         OutlinedTextField(
                             value = newPinText,
                             onValueChange = { if (it.length <= 4) newPinText = it },
-                            label = { Text("Nuevo PIN (4 números)") },
+                            label = { Text("Nuevo PIN (4 nÃºmeros)") },
                             placeholder = { Text("ej: 1234") },
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = primaryColor,
@@ -327,7 +328,7 @@ fun SettingsScreen(
                                     pinFeedback = "PIN actualizado correctamente"
                                     newPinText = ""
                                 } else {
-                                    pinFeedback = "El PIN debe tener 4 dígitos"
+                                    pinFeedback = "El PIN debe tener 4 dÃ­gitos"
                                 }
                             },
                             colors = ButtonDefaults.buttonColors(
@@ -349,7 +350,7 @@ fun SettingsScreen(
                     }
 
                     Text(
-                        text = "Categorías bloqueadas actualmente: ${lockedCategories.joinToString().ifEmpty { "Ninguna" }}",
+                        text = "CategorÃ­as bloqueadas actualmente: ${lockedCategories.joinToString().ifEmpty { "Ninguna" }}",
                         color = Color(0xFF8F9DAA),
                         fontSize = 11.sp
                     )
@@ -360,17 +361,17 @@ fun SettingsScreen(
         // Section 4: TV Remote & D-Pad Instructions
         item {
             SettingsCard(
-                title = "Controles Físicos TV Box y Táctil",
+                title = "Controles FÃ­sicos TV Box y TÃ¡ctil",
                 subtitle = "Mapeo de teclas para control remoto de Android TV.",
                 icon = Icons.Default.Tv,
                 primaryColor = primaryColor
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     RemoteShortcutRow("OK / Enter / Centro", "Seleccionar canal o pausar/reanudar")
-                    RemoteShortcutRow("Arriba / Abajo", "Zapping rápido de canales en pantalla completa")
-                    RemoteShortcutRow("Izquierda / Derecha", "Moverse entre pestañas y categorías")
-                    RemoteShortcutRow("Atrás (Back)", "Salir de pantalla completa o volver al menú")
-                    RemoteShortcutRow("Pantalla Táctil", "Soporte completo para toques, gestos y tablets")
+                    RemoteShortcutRow("Arriba / Abajo", "Zapping rÃ¡pido de canales en pantalla completa")
+                    RemoteShortcutRow("Izquierda / Derecha", "Moverse entre pestaÃ±as y categorÃ­as")
+                    RemoteShortcutRow("AtrÃ¡s (Back)", "Salir de pantalla completa o volver al menÃº")
+                    RemoteShortcutRow("Pantalla TÃ¡ctil", "Soporte completo para toques, gestos y tablets")
                 }
             }
         }
@@ -415,7 +416,7 @@ fun SettingsScreen(
         item {
             SettingsCard(
                 title = "Modo de dispositivo",
-                subtitle = "Ajusta el reproductor para TV Box o para teléfono.",
+                subtitle = "Ajusta el reproductor para TV Box o para telÃ©fono.",
                 icon = Icons.Default.Tv,
                 primaryColor = primaryColor
             ) {
@@ -424,9 +425,9 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     listOf(
-                        "auto" to "Automático",
+                        "auto" to "AutomÃ¡tico",
                         "tv" to "TV Box",
-                        "phone" to "Teléfono"
+                        "phone" to "TelÃ©fono"
                     ).forEach { (value, label) ->
                         val selected = playerMode == value
                         Button(
@@ -443,10 +444,41 @@ fun SettingsScreen(
                     }
                 }
                 Text(
-                    text = "TV Box activa la compatibilidad con WebView antiguos. Teléfono usa el modo moderno.",
+                    text = "TV Box activa la compatibilidad con WebView antiguos. TelÃ©fono usa el modo moderno.",
                     color = Color(0xFF8F9DAA),
                     fontSize = 10.sp
                 )
+            }
+        }
+
+        item {
+            SettingsCard(
+                title = "Fuente principal",
+                subtitle = "Servicio que aparece en las pestaÃ±as PelÃ­culas y Series.",
+                icon = Icons.Default.Tv,
+                primaryColor = primaryColor
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "tukiplay" to "TukiPlay",
+                        "nsr" to "NSRPlay",
+                        "vimeus" to "Vimeus",
+                        "unlimplay" to "Unlimplay",
+                        "none" to "Ninguna"
+                    ).forEach { (value, label) ->
+                        val selected = homeProvider == value
+                        Button(
+                            onClick = { repository.setHomeProvider(value) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (selected) primaryColor else Color(0xFF1E2833),
+                                contentColor = if (selected) Color.Black else Color.White
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
             }
         }
 
@@ -515,7 +547,7 @@ fun SettingsScreen(
         item {
             SettingsCard(
                 title = "Historial de Vista",
-                subtitle = "Administra las películas y series que has comenzado a ver.",
+                subtitle = "Administra las pelÃ­culas y series que has comenzado a ver.",
                 icon = Icons.Default.Cached,
                 primaryColor = primaryColor
             ) {
@@ -698,4 +730,5 @@ fun RemoteShortcutRow(key: String, action: String) {
         )
     }
 }
+
 

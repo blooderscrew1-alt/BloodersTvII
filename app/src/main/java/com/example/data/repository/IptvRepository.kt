@@ -101,6 +101,9 @@ class IptvRepository(private val context: Context) {
     private val _videoSources = MutableStateFlow(DEFAULT_VIDEO_SOURCES)
     val videoSources: StateFlow<List<VideoSourcePreference>> = _videoSources.asStateFlow()
 
+    private val _homeProvider = MutableStateFlow("tukiplay")
+    val homeProvider: StateFlow<String> = _homeProvider.asStateFlow()
+
     var lastTvChannelId: String? = prefs.getString("last_tv_channel_id", null)
         private set
     var lastTvCategory: String? = prefs.getString("last_tv_category", null)
@@ -314,6 +317,7 @@ class IptvRepository(private val context: Context) {
         _parentalPin.value = pin
         _blockGamblingAds.value = prefs.getBoolean("block_gambling_ads", true)
         _playerMode.value = prefs.getString("player_mode", "auto") ?: "auto"
+        _homeProvider.value = prefs.getString("home_provider", "tukiplay") ?: "tukiplay"
         loadVideoSources()
 
         val locked = prefs.getStringSet("locked_categories", setOf("Adultos", "18+", "XXX")) ?: emptySet()
@@ -996,6 +1000,14 @@ class IptvRepository(private val context: Context) {
         val clean = mode.takeIf { it == "tv" || it == "phone" } ?: "auto"
         _playerMode.value = clean
         prefs.edit().putString("player_mode", clean).apply()
+    }
+
+    fun setHomeProvider(provider: String) {
+        val clean = provider.takeIf {
+            it in setOf("nsr", "tukiplay", "vimeus", "unlimplay", "none")
+        } ?: "tukiplay"
+        _homeProvider.value = clean
+        prefs.edit().putString("home_provider", clean).apply()
     }
 
     private fun loadVideoSources() {
