@@ -795,11 +795,14 @@ class PlayerWebActivity : ComponentActivity() {
                 ) {
                     LegacyWebPatcher.responseFor(request)?.let { return it }
                 }
+                val mainFrameAd = request?.isForMainFrame == true &&
+                    PlayerAdBlocker.isAdUrl(url, blockGamblingAds)
                 val blockedByExtension = !disableBuiltinAdblock &&
                     request?.isForMainFrame == false &&
                     extensionNetworkFilter.shouldBlock(url)
-                if (!disableBuiltinAdblock &&
-                    (PlayerAdBlocker.isAdUrl(url, blockGamblingAds) || blockedByExtension)
+                if (mainFrameAd ||
+                    (!disableBuiltinAdblock &&
+                        (PlayerAdBlocker.isAdUrl(url, blockGamblingAds) || blockedByExtension))
                 ) {
                     return WebResourceResponse(
                         "text/plain",
