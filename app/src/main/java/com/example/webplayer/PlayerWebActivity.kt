@@ -127,6 +127,7 @@ class PlayerWebActivity : ComponentActivity() {
         const val EXTRA_EPISODE_TITLES = "extra_episode_titles"
         const val EXTRA_EPISODE_INDEX = "extra_episode_index"
         const val EXTRA_EPISODE_WATCH_KEYS = "extra_episode_watch_keys"
+        const val EXTRA_DISABLE_BUILTIN_ADBLOCK = "extra_disable_builtin_adblock"
 
         val AUTO_NEXT_SCRIPT = """
             (function() {
@@ -190,6 +191,7 @@ class PlayerWebActivity : ComponentActivity() {
     private var referer: String = DEFAULT_REFERER
     private var useIframe: Boolean = false
     private var blockGamblingAds: Boolean = true
+    private var disableBuiltinAdblock: Boolean = false
     private var legacyWebView: Boolean = false
     private var episodeUrls: List<String> = emptyList()
     private var episodeTitles: List<String> = emptyList()
@@ -239,6 +241,8 @@ class PlayerWebActivity : ComponentActivity() {
         useIframe = intent.getBooleanExtra(EXTRA_USE_IFRAME, false)
         blockGamblingAds = getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
             .getBoolean("block_gambling_ads", true)
+        disableBuiltinAdblock =
+            intent.getBooleanExtra(EXTRA_DISABLE_BUILTIN_ADBLOCK, false)
         pageTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
         desktopMode = isTelevisionOrLargeScreen()
 
@@ -671,13 +675,29 @@ class PlayerWebActivity : ComponentActivity() {
         loadStartUrl()
     }
 
+    /**
+     * Cosmetic blockers and the popup shim are skipped only for providers
+     * that detect them and refuse to start the video (FacilitoPlay's inner
+     * player shows "Disable ADBlock plugin and allow pop-ups").
+     */
+    private val activeExtensions: List<WebExtension>
+        get() = if (disableBuiltinAdblock) {
+            extensions.filterNot {
+                it.isBuiltIn &&
+                    (it.id == "ext_ublock_video" || it.id == "ext_popup_redirect_shield")
+            }
+        } else {
+            extensions
+        }
+
     private fun installDocumentStartExtensions() {
-        if (extensions.isEmpty()) return
+        val active = activeExtensions
+        if (active.isEmpty()) return
         // Document-start injection is the only way to reach cross-origin
         // provider iframes. Keep it enabled for every supported WebView so
         // ad blocking works on all video sources, including TV boxes.
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
-        val script = ExtensionEngine.generateAllFramesScript(extensions)
+        val script = ExtensionEngine.generateAllFramesScript(active)
         if (script.isBlank()) return
         extensionScriptHandler = WebViewCompat.addDocumentStartJavaScript(
             webView,
@@ -775,9 +795,12 @@ class PlayerWebActivity : ComponentActivity() {
                 ) {
                     LegacyWebPatcher.responseFor(request)?.let { return it }
                 }
-                val blockedByExtension = request?.isForMainFrame == false &&
+                val blockedByExtension = !disableBuiltinAdblock &&
+                    request?.isForMainFrame == false &&
                     extensionNetworkFilter.shouldBlock(url)
-                if (PlayerAdBlocker.isAdUrl(url, blockGamblingAds) || blockedByExtension) {
+                if (!disableBuiltinAdblock &&
+                    (PlayerAdBlocker.isAdUrl(url, blockGamblingAds) || blockedByExtension)
+                ) {
                     return WebResourceResponse(
                         "text/plain",
                         "UTF-8",
@@ -796,8 +819,15 @@ class PlayerWebActivity : ComponentActivity() {
                     // intent://, market://, about:blank, data: ... are ad redirects.
                     return true
                 }
-                if (PlayerAdBlocker.isAdUrl(url, blockGamblingAds)) return true
-                if (extensionNetworkFilter.shouldBlock(url)) return true
+                val mainFrame = request?.isForMainFrame == true
+                if (PlayerAdBlocker.isAdUrl(url, blockGamblingAds) &&
+                    (!disableBuiltinAdblock || mainFrame)
+                ) {
+                    return true
+                }
+                if (!disableBuiltinAdblock && extensionNetworkFilter.shouldBlock(url)) {
+                    return true
+                }
 
                 // Extension redirect rules apply to top-level navigations.
                 val redirect = extensionNetworkFilter.redirectFor(url)
@@ -832,7 +862,8 @@ class PlayerWebActivity : ComponentActivity() {
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
                 if (url != null) {
-                    val extensionScript = ExtensionEngine.generateInjectionScript(extensions, url)
+                    val extensionScript =
+                        ExtensionEngine.generateInjectionScript(activeExtensions, url)
                     if (extensionScript.isNotBlank()) {
                         view?.evaluateJavascript(extensionScript, null)
                     }
@@ -843,7 +874,9 @@ class PlayerWebActivity : ComponentActivity() {
                 super.onPageFinished(view, url)
                 isLoading = false
                 loadProgress = 100
-                view?.evaluateJavascript(PlayerAdBlocker.PAGE_SCRIPT, null)
+                if (!disableBuiltinAdblock) {
+                    view?.evaluateJavascript(PlayerAdBlocker.PAGE_SCRIPT, null)
+                }
                 view?.evaluateJavascript(PlayerAdBlocker.AUTOPLAY_SCRIPT, null)
                 if (episodeIndex in 0 until episodeUrls.lastIndex) {
                     view?.evaluateJavascript(AUTO_NEXT_SCRIPT, null)
@@ -865,7 +898,8 @@ class PlayerWebActivity : ComponentActivity() {
                         }
                 }
                 if (url != null) {
-                    val extensionScript = ExtensionEngine.generateInjectionScript(extensions, url)
+                    val extensionScript =
+                        ExtensionEngine.generateInjectionScript(activeExtensions, url)
                     if (extensionScript.isNotBlank()) {
                         view?.evaluateJavascript(extensionScript, null)
                     }

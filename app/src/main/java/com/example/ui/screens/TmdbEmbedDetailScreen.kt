@@ -130,11 +130,24 @@ fun TmdbEmbedDetailScreen(
         } else {
             "${media.title} T${currentSeason}E${currentEpisode}"
         }
+        // FacilitoPlay rejects its own origin as an embedder ("Ábrelo desde la
+        // página donde está incrustado"): the iframe must come from an external
+        // site. A neutral origin keeps the embed loading while TukiPlay keeps
+        // using its own referer.
+        val referer = if (source == TmdbEmbedSource.FACILITOPLAY) {
+            "https://example.com/"
+        } else {
+            source.baseUrl + "/"
+        }
         val intent = Intent(context, PlayerWebActivity::class.java).apply {
             putExtra(PlayerWebActivity.EXTRA_URL, source.embedUrl(media, currentSeason, currentEpisode))
             putExtra(PlayerWebActivity.EXTRA_TITLE, label)
-            putExtra(PlayerWebActivity.EXTRA_REFERER, source.baseUrl + "/")
+            putExtra(PlayerWebActivity.EXTRA_REFERER, referer)
             putExtra(PlayerWebActivity.EXTRA_USE_IFRAME, true)
+            putExtra(
+                PlayerWebActivity.EXTRA_DISABLE_BUILTIN_ADBLOCK,
+                source == TmdbEmbedSource.FACILITOPLAY
+            )
             if (urls.isNotEmpty() && index >= 0) {
                 putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_URLS, urls)
                 putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_TITLES, titles)
