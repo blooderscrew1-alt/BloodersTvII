@@ -142,7 +142,7 @@ fun VimeusDetailScreen(
         val intent = Intent(context, PlayerWebActivity::class.java).apply {
             putExtra(PlayerWebActivity.EXTRA_URL, repository.embedUrl(media, season, episode))
             putExtra(PlayerWebActivity.EXTRA_TITLE, label)
-            putExtra(PlayerWebActivity.EXTRA_REFERER, "https://vimeus.com/")
+            putExtra(PlayerWebActivity.EXTRA_REFERER, "https://vimeus.net/")
             if (queueUrls.isNotEmpty() && currentIndex >= 0) {
                 putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_URLS, queueUrls)
                 putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_TITLES, queueTitles)

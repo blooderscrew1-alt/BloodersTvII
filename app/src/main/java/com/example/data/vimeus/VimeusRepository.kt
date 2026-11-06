@@ -1,6 +1,7 @@
 package com.example.data.vimeus
 
 import android.content.Context
+import com.example.BuildConfig
 import com.example.data.network.HttpClients
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -40,30 +41,42 @@ class VimeusRepository(context: Context) {
     ): String = media.embedUrl(config.baseUrl(), config.viewKey(), season, episode)
 
     suspend fun getCatalog(type: VimeusType, page: Int = 1): VimeusPage = withContext(Dispatchers.IO) {
-        val json = get(
-            when (type) {
-                VimeusType.MOVIE -> "/api/listing/movies"
-                VimeusType.SERIES -> "/api/listing/series"
-                VimeusType.ANIME -> "/api/listing/animes"
-            },
-            mapOf("page" to page.toString())
-        )
-        val data = json.optJSONObject("data") ?: JSONObject()
-        val array = data.optJSONArray("result")
-            ?: when (type) {
-                VimeusType.MOVIE -> data.optJSONArray("movies")
-                VimeusType.SERIES -> data.optJSONArray("series")
-                VimeusType.ANIME -> data.optJSONArray("animes")
+        try {
+            val json = get(
+                when (type) {
+                    VimeusType.MOVIE -> "/api/listing/movies"
+                    VimeusType.SERIES -> "/api/listing/series"
+                    VimeusType.ANIME -> "/api/listing/animes"
+                },
+                mapOf("page" to page.toString())
+            )
+            val data = json.optJSONObject("data") ?: JSONObject()
+            val array = data.optJSONArray("result")
+                ?: when (type) {
+                    VimeusType.MOVIE -> data.optJSONArray("movies")
+                    VimeusType.SERIES -> data.optJSONArray("series")
+                    VimeusType.ANIME -> data.optJSONArray("animes")
+                }
+            val items = parseListing(array, type)
+            val pages = data.optInt(
+                "pages",
+                data.optJSONObject("pagination")?.optInt("total_pages", page) ?: page
+            )
+            VimeusPage(
+                items = items,
+                page = data.optJSONObject("pagination")?.optInt("current_page", page) ?: page,
+                totalPages = pages,
+                hasNext = data.optJSONObject("pagination")?.optBoolean("has_next", page < pages)
+                    ?: (page < pages)
+            )
+        } catch (_: Throwable) {
+            // vimeus.com disappeared and the new vimeus.net API is often
+            // unavailable. TMDB keeps the Vimeus rows useful, and the embeds
+            // still receive the configured view_key when the provider returns.
+            runCatching { tmdbCatalog(type, page) }.getOrElse {
+                VimeusPage(emptyList(), page, page, false)
             }
-        val items = parseListing(array, type)
-        val pages = data.optInt("pages", data.optJSONObject("pagination")?.optInt("total_pages", page) ?: page)
-        VimeusPage(
-            items = items,
-            page = data.optJSONObject("pagination")?.optInt("current_page", page) ?: page,
-            totalPages = pages,
-            hasNext = data.optJSONObject("pagination")?.optBoolean("has_next", page < pages)
-                ?: (page < pages)
-        )
+        }
     }
 
     suspend fun getEpisodes(
@@ -82,34 +95,46 @@ class VimeusRepository(context: Context) {
             }
         }
         val episodes = mutableListOf<VimeusEpisode>()
-        var page = 1
-        var totalPages = 1
-        while (page <= totalPages && page <= 20) {
-            val params = mutableMapOf("page" to page.toString())
-            if (tmdbId != null && tmdbId > 0L) {
-                params["tmdb_id"] = tmdbId.toString()
-            } else {
-                params["imdb_id"] = imdbId.orEmpty()
-            }
-            val json = get("/api/listing/episodes", params)
-            val data = json.optJSONObject("data") ?: JSONObject()
-            val array = data.optJSONArray("result") ?: data.optJSONArray("episodes") ?: JSONArray()
-            totalPages = data.optInt("pages", data.optJSONObject("pagination")?.optInt("total_pages", 1) ?: 1)
-            for (i in 0 until array.length()) {
-                val obj = array.optJSONObject(i) ?: continue
-                val season = obj.optInt("season", obj.optString("season").toIntOrNull() ?: 0)
-                val episode = obj.optInt("episode", obj.optString("episode").toIntOrNull() ?: 0)
-                if (season > 0 && episode > 0) {
-                    episodes.add(
-                        VimeusEpisode(
-                            season = season,
-                            episode = episode,
-                            title = obj.optString("episode_title").takeIf { it.isNotBlank() }
-                        )
-                    )
+        try {
+            var page = 1
+            var totalPages = 1
+            while (page <= totalPages && page <= 20) {
+                val params = mutableMapOf("page" to page.toString())
+                if (tmdbId != null && tmdbId > 0L) {
+                    params["tmdb_id"] = tmdbId.toString()
+                } else {
+                    params["imdb_id"] = imdbId.orEmpty()
                 }
+                val json = get("/api/listing/episodes", params)
+                val data = json.optJSONObject("data") ?: JSONObject()
+                val array = data.optJSONArray("result")
+                    ?: data.optJSONArray("episodes")
+                    ?: JSONArray()
+                totalPages = data.optInt(
+                    "pages",
+                    data.optJSONObject("pagination")?.optInt("total_pages", 1) ?: 1
+                )
+                for (i in 0 until array.length()) {
+                    val obj = array.optJSONObject(i) ?: continue
+                    val season = obj.optInt("season", obj.optString("season").toIntOrNull() ?: 0)
+                    val episode = obj.optInt("episode", obj.optString("episode").toIntOrNull() ?: 0)
+                    if (season > 0 && episode > 0) {
+                        episodes.add(
+                            VimeusEpisode(
+                                season = season,
+                                episode = episode,
+                                title = obj.optString("episode_title").takeIf { it.isNotBlank() }
+                            )
+                        )
+                    }
+                }
+                page++
             }
-            page++
+        } catch (_: Throwable) {
+            episodes.clear()
+        }
+        if (episodes.isEmpty()) {
+            episodes += tmdbEpisodes(tmdbId, imdbId)
         }
         val result = episodes.distinctBy { it.season to it.episode }
             .sortedWith(compareBy({ it.season }, { it.episode }))
@@ -132,6 +157,12 @@ class VimeusRepository(context: Context) {
             val suggestions = fetchImdbSuggestions(clean)
             val mapped = suggestions.mapNotNull { suggestionToMedia(it, preferredType) }
             if (mapped.isNotEmpty()) return@withContext mapped
+
+            // IMDb is not reachable from every TV box; TMDB is a good second
+            // source and gives the id needed by the Vimeus embeds.
+            val tmdb = runCatching { tmdbSearch(clean, preferredType) }
+                .getOrDefault(emptyList())
+            if (tmdb.isNotEmpty()) return@withContext tmdb
 
             // Last resort: scan the first listing page of the preferred type.
             try {
@@ -214,6 +245,166 @@ class VimeusRepository(context: Context) {
             )
         }
         return items
+    }
+
+    private fun tmdbCatalog(type: VimeusType, page: Int): VimeusPage {
+        val params = mutableMapOf(
+            "page" to page.toString(),
+            "language" to "es-MX"
+        )
+        val path = when (type) {
+            VimeusType.MOVIE -> "/3/trending/movie/week"
+            VimeusType.SERIES -> "/3/trending/tv/week"
+            VimeusType.ANIME -> {
+                params["with_genres"] = "16"
+                params["with_origin_country"] = "JP"
+                params["sort_by"] = "popularity.desc"
+                "/3/discover/tv"
+            }
+        }
+        val json = tmdbGet(path, params)
+        val array = json.optJSONArray("results") ?: JSONArray()
+        val items = mutableListOf<VimeusMedia>()
+        for (index in 0 until array.length()) {
+            parseTmdbMedia(array.optJSONObject(index), type)?.let(items::add)
+        }
+        val current = json.optInt("page", page)
+        val totalPages = json.optInt("total_pages", current)
+        return VimeusPage(
+            items = items,
+            page = current,
+            totalPages = totalPages,
+            hasNext = current < totalPages
+        )
+    }
+
+    private fun tmdbSearch(query: String, preferredType: VimeusType?): List<VimeusMedia> {
+        val json = tmdbGet(
+            "/3/search/multi",
+            mapOf(
+                "query" to query,
+                "page" to "1",
+                "language" to "es-MX",
+                "include_adult" to "false"
+            )
+        )
+        val array = json.optJSONArray("results") ?: return emptyList()
+        val items = mutableListOf<VimeusMedia>()
+        for (index in 0 until array.length()) {
+            val obj = array.optJSONObject(index) ?: continue
+            val mediaType = obj.optString("media_type")
+            if (mediaType != "movie" && mediaType != "tv") continue
+            val type = when {
+                preferredType == VimeusType.ANIME -> VimeusType.ANIME
+                preferredType != null -> preferredType
+                mediaType == "movie" -> VimeusType.MOVIE
+                else -> VimeusType.SERIES
+            }
+            parseTmdbMedia(obj, type)?.let(items::add)
+        }
+        return items
+    }
+
+    private fun parseTmdbMedia(obj: JSONObject?, type: VimeusType): VimeusMedia? {
+        if (obj == null) return null
+        val tmdbId = obj.optLong("id", 0L)
+        if (tmdbId <= 0L) return null
+        val title = obj.optString("title").ifBlank { obj.optString("name") }
+        if (title.isBlank()) return null
+        val date = obj.optString("release_date").ifBlank { obj.optString("first_air_date") }
+        return VimeusMedia(
+            id = tmdbId.toString(),
+            tmdbId = tmdbId,
+            imdbId = null,
+            title = title,
+            poster = obj.optString("poster_path").takeIf { it.isNotBlank() },
+            backdrop = obj.optString("backdrop_path").takeIf { it.isNotBlank() },
+            type = type,
+            totalSeasons = obj.optInt("number_of_seasons", 0),
+            totalEpisodes = obj.optInt("number_of_episodes", 0),
+            synopsis = obj.optString("overview").takeIf { it.isNotBlank() },
+            year = date.take(4).takeIf { it.length == 4 }
+        )
+    }
+
+    private fun tmdbEpisodes(tmdbId: Long?, imdbId: String?): List<VimeusEpisode> {
+        var showId = tmdbId ?: 0L
+        if (showId <= 0L && !imdbId.isNullOrBlank()) {
+            try {
+                val find = tmdbGet(
+                    "/3/find/${imdbId.trim()}",
+                    mapOf("external_source" to "imdb_id")
+                )
+                showId = find.optJSONArray("tv_results")
+                    ?.optJSONObject(0)
+                    ?.optLong("id", 0L)
+                    ?: 0L
+            } catch (_: Throwable) {
+                showId = 0L
+            }
+        }
+        if (showId <= 0L) return emptyList()
+
+        val episodes = mutableListOf<VimeusEpisode>()
+        try {
+            val show = tmdbGet("/3/tv/$showId", mapOf("language" to "es-MX"))
+            val seasons = show.optJSONArray("seasons") ?: return emptyList()
+            for (index in 0 until minOf(seasons.length(), 30)) {
+                val season = seasons.optJSONObject(index)?.optInt("season_number", 0) ?: 0
+                if (season <= 0) continue
+                try {
+                    val seasonJson = tmdbGet(
+                        "/3/tv/$showId/season/$season",
+                        mapOf("language" to "es-MX")
+                    )
+                    val array = seasonJson.optJSONArray("episodes") ?: continue
+                    for (episodeIndex in 0 until array.length()) {
+                        val obj = array.optJSONObject(episodeIndex) ?: continue
+                        val number = obj.optInt("episode_number", 0)
+                        if (number <= 0) continue
+                        episodes.add(
+                            VimeusEpisode(
+                                season = season,
+                                episode = number,
+                                title = obj.optString("name").takeIf { it.isNotBlank() }
+                            )
+                        )
+                    }
+                } catch (_: Throwable) {
+                    // Keep the seasons that did load.
+                }
+            }
+        } catch (_: Throwable) {
+            return emptyList()
+        }
+        return episodes
+    }
+
+    private fun tmdbGet(path: String, params: Map<String, String>): JSONObject {
+        val apiKey = BuildConfig.UNLIMPLAY_TMDB_API_KEY
+        if (apiKey.isBlank()) {
+            throw VimeusException("TMDB no está configurado.")
+        }
+        val builder = "https://api.themoviedb.org$path".toHttpUrlOrNull()?.newBuilder()
+            ?: throw VimeusException("URL de TMDB inválida.")
+        builder.addQueryParameter("api_key", apiKey)
+        params.forEach { (key, value) -> builder.addQueryParameter(key, value) }
+        val request = Request.Builder()
+            .url(builder.build())
+            .header("Accept", "application/json")
+            .header("User-Agent", "BloodersTv/Android")
+            .build()
+        client.newCall(request).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                throw VimeusException("TMDB respondió con error ${response.code}.", response.code)
+            }
+            return try {
+                if (body.isBlank()) JSONObject() else JSONObject(body)
+            } catch (_: Throwable) {
+                throw VimeusException("TMDB devolvió una respuesta inválida.")
+            }
+        }
     }
 
     private fun get(path: String, params: Map<String, String> = emptyMap()): JSONObject {

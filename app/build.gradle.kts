@@ -1,4 +1,4 @@
-﻿plugins {
+plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
 }
@@ -25,7 +25,7 @@ val vimeusApiKey: String = envValues["VIMEUS_API_KEY"].orEmpty()
 val vimeusViewKey: String = envValues["VIMEUS_VIEW_KEY"].orEmpty()
 val vimeusBaseUrl: String = envValues["VIMEUS_BASE_URL"]
   ?.takeIf { it.isNotBlank() }
-  ?: "https://vimeus.com"
+  ?: "https://vimeus.net"
 val unlimplayTmdbApiKey: String = envValues["UNLIMPLAY_TMDB_API_KEY"].orEmpty()
 val unlimplayBaseUrl: String = envValues["UNLIMPLAY_BASE_URL"]
   ?.takeIf { it.isNotBlank() }
@@ -39,8 +39,8 @@ android {
     applicationId = "com.aistudio.blooderstv.kjmnqx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 79
-    versionName = "2.76"
+    versionCode = 80
+    versionName = "2.77"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

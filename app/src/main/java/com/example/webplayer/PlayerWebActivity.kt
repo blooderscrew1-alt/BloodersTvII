@@ -32,27 +32,32 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdsClick
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,18 +71,21 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -85,13 +93,19 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import com.example.BuildConfig
 import com.example.extensions.ExtensionEngine
+import com.example.data.nativeplayer.UnlimplayResolver
 import com.example.data.webepisodes.WebEpisodeWatchStore
 import com.example.extensions.ExtensionNetworkFilter
 import com.example.extensions.WebExtension
+import com.example.ui.components.VideoShareDialog
 import com.example.ui.theme.MyApplicationTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 /**
  * The unified "Serchwebview" playback engine.
@@ -193,6 +207,9 @@ class PlayerWebActivity : ComponentActivity() {
     private var playbackSpeed by mutableFloatStateOf(1f)
     private var pageTitle by mutableStateOf("")
     private var isFullscreenVideo by mutableStateOf(false)
+    private var pointerMode by mutableStateOf(false)
+    private var pointerX by mutableFloatStateOf(0.5f)
+    private var pointerY by mutableFloatStateOf(0.5f)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -248,11 +265,17 @@ class PlayerWebActivity : ComponentActivity() {
                     controlsVisible = controlsVisible,
                     isPip = isPip,
                     isFullscreenVideo = isFullscreenVideo,
+                    pointerMode = pointerMode,
+                    pointerX = pointerX,
+                    pointerY = pointerY,
+                    shareUrl = startUrl,
+                    embeddedPlayer = useIframe,
                     onBack = { handleBack() },
                     onReload = { retry() },
                     onToggleDesktop = { toggleDesktopMode() },
                     onCycleSpeed = { cycleSpeed() },
                     onEnterPip = { enterPipMode() },
+                    onTogglePointer = { togglePointerMode() },
                     onRetry = { retry() },
                     onShowControls = { controlsVisible = true },
                     onHideControls = { controlsVisible = false },
@@ -265,7 +288,49 @@ class PlayerWebActivity : ComponentActivity() {
             errorMessage = "No se recibiÃ³ un enlace de reproducciÃ³n."
             isLoading = false
         } else {
-            if (legacyWebView && com.example.data.nativeplayer.NativeHlsResolver.supports(startUrl)) {
+            if (UnlimplayResolver.supports(startUrl)) {
+                // Unlimplay exposes the real HLS list in its embed HTML.
+                // Reading it avoids the unresponsive in-iframe play button
+                // and gives ExoPlayer native D-pad controls.
+                lifecycleScope.launch {
+                    isLoading = true
+                    loadProgress = 5
+                    val native = UnlimplayResolver.resolve(startUrl)
+                    if (!isFinishing && !isDestroyed) {
+                        if (native != null) {
+                            startActivity(
+                                Intent(
+                                    this@PlayerWebActivity,
+                                    com.example.player.NativeHlsActivity::class.java
+                                )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_URL,
+                                        native.url
+                                    )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_TITLE,
+                                        pageTitle
+                                    )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_REFERER,
+                                        native.referer
+                                    )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_USER_AGENT,
+                                        native.userAgent
+                                    )
+                            )
+                            finish()
+                            return@launch
+                        }
+                        loadStartUrl()
+                        scheduleLoadingFallback()
+                    }
+                }
+            } else if (
+                com.example.data.nativeplayer.NativeHlsResolver.supports(startUrl) &&
+                (legacyWebView || isVimeusHost(startUrl))
+            ) {
                 lifecycleScope.launch {
                     val nativeUrl = com.example.data.nativeplayer.NativeHlsResolver.resolve(startUrl)
                     if (nativeUrl != null && !isFinishing) {
@@ -273,17 +338,124 @@ class PlayerWebActivity : ComponentActivity() {
                             Intent(this@PlayerWebActivity, com.example.player.NativeHlsActivity::class.java)
                                 .putExtra(com.example.player.NativeHlsActivity.EXTRA_URL, nativeUrl)
                                 .putExtra(com.example.player.NativeHlsActivity.EXTRA_TITLE, pageTitle)
+                                .putExtra(
+                                    com.example.player.NativeHlsActivity.EXTRA_REFERER,
+                                    startUrl.substringBefore("/e/").trimEnd('/') + "/"
+                                )
                         )
                         finish()
                     } else {
-                        loadStartUrl()
-                        scheduleLoadingFallback()
+                        // vimeus.com is gone and vimeus.net currently answers
+                        // 503 for both the listing API and its /e/ player.
+                        // The same title usually exists in Unlimplay, so use
+                        // that stream instead of leaving the user on an error.
+                        val fallback = if (isVimeusHost(startUrl)) {
+                            resolveVimeusFallback(startUrl)
+                        } else {
+                            null
+                        }
+                        if (fallback != null && !isFinishing) {
+                            startActivity(
+                                Intent(
+                                    this@PlayerWebActivity,
+                                    com.example.player.NativeHlsActivity::class.java
+                                )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_URL,
+                                        fallback.url
+                                    )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_TITLE,
+                                        pageTitle
+                                    )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_REFERER,
+                                        fallback.referer
+                                    )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_USER_AGENT,
+                                        fallback.userAgent
+                                    )
+                            )
+                            finish()
+                        } else {
+                            loadStartUrl()
+                            scheduleLoadingFallback()
+                        }
                     }
                 }
             } else {
                 loadStartUrl()
                 scheduleLoadingFallback()
             }
+        }
+    }
+
+    private fun isVimeusHost(url: String): Boolean {
+        val host = runCatching {
+            android.net.Uri.parse(url).host.orEmpty().lowercase()
+        }.getOrDefault("")
+        return host.endsWith("vimeus.net") || host.endsWith("vimeus.com")
+    }
+
+    /**
+     * Vimeus' new domain is currently serving 503 for every /e/ page. Until
+     * that is fixed, the same TMDB/IMDb title is played from Unlimplay, which
+     * already exposes the direct HLS list. This is only a fallback: if the
+     * Vimeus player responds, it always wins.
+     */
+    private suspend fun resolveVimeusFallback(
+        pageUrl: String
+    ): UnlimplayResolver.NativeStream? {
+        return withContext(Dispatchers.IO) {
+            val uri = runCatching { android.net.Uri.parse(pageUrl) }.getOrNull()
+                ?: return@withContext null
+            val path = uri.path.orEmpty()
+            val movie = path.startsWith("/e/movie")
+            val series = path.startsWith("/e/serie") || path.startsWith("/e/anime")
+            if (!movie && !series) return@withContext null
+            val tmdbId = uri.getQueryParameter("tmdb")?.toLongOrNull()
+                ?: findTmdbId(uri.getQueryParameter("imdb"))
+                ?: return@withContext null
+            val season = uri.getQueryParameter("se")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val episode = uri.getQueryParameter("ep")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val unlimUrl = if (movie) {
+                "https://unlimplay.com/f/embed/movie/$tmdbId"
+            } else {
+                "https://unlimplay.com/f/embed/tv/$tmdbId/$season/$episode"
+            }
+            UnlimplayResolver.resolve(unlimUrl)
+        }
+    }
+
+    private fun findTmdbId(imdbId: String?): Long? {
+        val key = BuildConfig.UNLIMPLAY_TMDB_API_KEY
+        if (imdbId.isNullOrBlank() || key.isBlank()) return null
+        val request = okhttp3.Request.Builder()
+            .url(
+                "https://api.themoviedb.org/3/find/$imdbId" +
+                    "?external_source=imdb_id&api_key=$key"
+            )
+            .header("Accept", "application/json")
+            .get()
+            .build()
+        return try {
+            com.example.data.network.HttpClients.api.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val body = response.body?.string().orEmpty()
+                val json = org.json.JSONObject(body)
+                val movie = json.optJSONArray("movie_results")
+                    ?.optJSONObject(0)
+                    ?.optLong("id", 0L)
+                    ?: 0L
+                if (movie > 0L) return movie
+                json.optJSONArray("tv_results")
+                    ?.optJSONObject(0)
+                    ?.optLong("id", 0L)
+                    ?.takeIf { it > 0L }
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -306,6 +478,40 @@ class PlayerWebActivity : ComponentActivity() {
      * Compose unless the WebView owns the focus.
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN &&
+            (event.keyCode == KeyEvent.KEYCODE_MENU ||
+                event.keyCode == KeyEvent.KEYCODE_TV_CONTENTS_MENU)
+        ) {
+            togglePointerMode()
+            return true
+        }
+        if (pointerMode) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        movePointer(event.keyCode, event.repeatCount)
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        clickAtPointer()
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_BACK -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        pointerMode = false
+                        return true
+                    }
+                }
+            }
+        }
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
@@ -351,13 +557,46 @@ class PlayerWebActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun tapCenter() {
+    /**
+     * D-pad "mouse" for provider players whose controls live inside a
+     * cross-origin iframe and are only reachable with touches (language,
+     * server list, settings...). The WebView receives real MotionEvents, so
+     * the page behaves exactly as if an external mouse had clicked it.
+     */
+    private fun movePointer(keyCode: Int, repeatCount: Int) {
+        val step = 0.022f * (1 + repeatCount.coerceAtMost(4))
+        when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_UP ->
+                pointerY = (pointerY - step).coerceIn(0.02f, 0.98f)
+            KeyEvent.KEYCODE_DPAD_DOWN ->
+                pointerY = (pointerY + step).coerceIn(0.02f, 0.98f)
+            KeyEvent.KEYCODE_DPAD_LEFT ->
+                pointerX = (pointerX - step).coerceIn(0.02f, 0.98f)
+            KeyEvent.KEYCODE_DPAD_RIGHT ->
+                pointerX = (pointerX + step).coerceIn(0.02f, 0.98f)
+        }
+    }
+
+    private fun clickAtPointer() {
         val width = webView.width
         val height = webView.height
         if (width <= 0 || height <= 0) return
+        dispatchTap(
+            (pointerX * width).coerceIn(1f, width - 1f),
+            (pointerY * height).coerceIn(1f, height - 1f)
+        )
+    }
+
+    private fun togglePointerMode() {
+        pointerMode = !pointerMode
+        if (pointerMode) {
+            pointerX = 0.5f
+            pointerY = 0.5f
+        }
+    }
+
+    private fun dispatchTap(x: Float, y: Float) {
         val now = SystemClock.uptimeMillis()
-        val x = width / 2f
-        val y = height / 2f
         val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
         val up = MotionEvent.obtain(now, now + 80, MotionEvent.ACTION_UP, x, y, 0)
         webView.dispatchTouchEvent(down)
@@ -366,19 +605,18 @@ class PlayerWebActivity : ComponentActivity() {
         up.recycle()
     }
 
+    private fun tapCenter() {
+        val width = webView.width
+        val height = webView.height
+        if (width <= 0 || height <= 0) return
+        dispatchTap(width / 2f, height / 2f)
+    }
+
     private fun tapSkipArea() {
         val width = webView.width
         val height = webView.height
         if (width <= 0 || height <= 0) return
-        val now = SystemClock.uptimeMillis()
-        val x = width * 0.88f
-        val y = height * 0.93f
-        val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
-        val up = MotionEvent.obtain(now, now + 80, MotionEvent.ACTION_UP, x, y, 0)
-        webView.dispatchTouchEvent(down)
-        webView.dispatchTouchEvent(up)
-        down.recycle()
-        up.recycle()
+        dispatchTap(width * 0.88f, height * 0.93f)
     }
 
     @SuppressLint("JavascriptInterface")
@@ -707,6 +945,7 @@ class PlayerWebActivity : ComponentActivity() {
 
     private fun handleBack() {
         when {
+            pointerMode -> pointerMode = false
             customView != null -> {
                 val view = customView
                 if (view != null) {
@@ -831,17 +1070,37 @@ private fun PlayerWebScreen(
     controlsVisible: Boolean,
     isPip: Boolean,
     isFullscreenVideo: Boolean,
+    pointerMode: Boolean,
+    pointerX: Float,
+    pointerY: Float,
+    shareUrl: String,
+    embeddedPlayer: Boolean,
     onBack: () -> Unit,
     onReload: () -> Unit,
     onToggleDesktop: () -> Unit,
     onCycleSpeed: () -> Unit,
     onEnterPip: () -> Unit,
+    onTogglePointer: () -> Unit,
     onRetry: () -> Unit,
     onShowControls: () -> Unit,
     onHideControls: () -> Unit,
     onClose: () -> Unit
 ) {
     BackHandler { onBack() }
+
+    var shareVisible by remember { mutableStateOf(false) }
+    var pointerHintVisible by remember { mutableStateOf(false) }
+    var webControlsHintVisible by remember { mutableStateOf(false) }
+
+    LaunchedEffect(embeddedPlayer, isLoading, pointerMode) {
+        if (embeddedPlayer && !isLoading && !pointerMode) {
+            webControlsHintVisible = true
+            delay(8000)
+            webControlsHintVisible = false
+        } else if (pointerMode) {
+            webControlsHintVisible = false
+        }
+    }
 
     LaunchedEffect(controlsVisible) {
         if (controlsVisible) {
@@ -850,11 +1109,24 @@ private fun PlayerWebScreen(
         }
     }
 
-    Box(
+    LaunchedEffect(pointerMode) {
+        if (pointerMode) {
+            pointerHintVisible = true
+            delay(4000)
+            pointerHintVisible = false
+        }
+    }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(Color.Black)
     ) {
+        val density = LocalDensity.current
+        val widthPx = with(density) { maxWidth.toPx() }
+        val heightPx = with(density) { maxHeight.toPx() }
+        val cursorHalfPx = with(density) { 16.dp.toPx() }
+
         AndroidView(
             factory = { webView },
             modifier = Modifier
@@ -931,11 +1203,14 @@ private fun PlayerWebScreen(
                     title = title,
                     desktopMode = desktopMode,
                     playbackSpeed = playbackSpeed,
+                    pointerMode = pointerMode,
                     onBack = onBack,
                     onReload = onReload,
                     onToggleDesktop = onToggleDesktop,
                     onCycleSpeed = onCycleSpeed,
                     onEnterPip = onEnterPip,
+                    onTogglePointer = onTogglePointer,
+                    onShare = { shareVisible = true },
                     onHide = onHideControls,
                     onClose = onClose
                 )
@@ -963,6 +1238,60 @@ private fun PlayerWebScreen(
             }
         }
 
+        if (pointerMode && !isPip) {
+            val cursorCenterX = pointerX * widthPx
+            val cursorCenterY = pointerY * heightPx
+            Box(
+                modifier = Modifier
+                    .offset {
+                        IntOffset(
+                            (cursorCenterX - cursorHalfPx).roundToInt(),
+                            (cursorCenterY - cursorHalfPx).roundToInt()
+                        )
+                    }
+                    .size(32.dp)
+                    .border(2.dp, Color(0xFFCCFF00), CircleShape)
+                    .background(Color(0x33CCFF00), CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(6.dp)
+                        .background(Color.White, CircleShape)
+                )
+            }
+
+            if (pointerHintVisible) {
+                Text(
+                    text = "Puntero: OK = tocar · Atrás = salir · MENÚ = salir",
+                    color = Color.White,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 14.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(Color(0xCC000000))
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+            }
+        }
+
+        if (webControlsHintVisible && !pointerMode) {
+            Text(
+                text = "Idioma / Servidores: pulsa MENÚ o el puntero de la barra superior",
+                color = Color.White,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 16.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xCC0F1722))
+                    .padding(horizontal = 12.dp, vertical = 7.dp)
+            )
+        }
+
         if (isPip) {
             // Keep PiP clean; the system overlay handles going back.
             Spacer(modifier = Modifier.size(0.dp))
@@ -973,6 +1302,14 @@ private fun PlayerWebScreen(
             )
         }
     }
+
+    if (shareVisible) {
+        VideoShareDialog(
+            url = shareUrl,
+            title = title,
+            onDismiss = { shareVisible = false }
+        )
+    }
 }
 
 @Composable
@@ -980,11 +1317,14 @@ private fun PlayerTopBar(
     title: String,
     desktopMode: Boolean,
     playbackSpeed: Float,
+    pointerMode: Boolean,
     onBack: () -> Unit,
     onReload: () -> Unit,
     onToggleDesktop: () -> Unit,
     onCycleSpeed: () -> Unit,
     onEnterPip: () -> Unit,
+    onTogglePointer: () -> Unit,
+    onShare: () -> Unit,
     onHide: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -1030,6 +1370,21 @@ private fun PlayerTopBar(
             icon = Icons.Default.Refresh,
             description = "Recargar",
             onClick = onReload
+        )
+
+        // Opens the share sheet (or an external fullscreen player).
+        ControlIcon(
+            icon = Icons.Default.Share,
+            description = "Compartir video",
+            onClick = onShare
+        )
+
+        // D-pad mouse for controls that live inside cross-origin iframes.
+        ControlIcon(
+            icon = Icons.Default.AdsClick,
+            description = "Puntero para controles web",
+            tint = if (pointerMode) Color(0xFFCCFF00) else Color.White,
+            onClick = onTogglePointer
         )
 
         Box(

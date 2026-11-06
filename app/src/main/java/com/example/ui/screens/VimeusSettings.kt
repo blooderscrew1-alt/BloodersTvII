@@ -176,7 +176,7 @@ fun VimeusSettingsContent(
                         value = baseUrl,
                         onValueChange = { baseUrl = it },
                         label = { Text("URL base", fontSize = 11.sp) },
-                        placeholder = { Text("https://vimeus.com", fontSize = 11.sp) },
+                        placeholder = { Text("https://vimeus.net", fontSize = 11.sp) },
                         singleLine = true,
                         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
                             keyboardType = KeyboardType.Uri

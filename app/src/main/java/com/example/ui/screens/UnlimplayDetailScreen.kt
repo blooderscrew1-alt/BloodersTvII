@@ -453,7 +453,7 @@ fun UnlimplayDetailScreen(
 
             item {
                 Text(
-                    text = "Unlimplay muestra sus servidores dentro del iframe. La app no extrae ni guarda enlaces de video.",
+                    text = "La app elige automáticamente un servidor disponible y reproduce el video a pantalla completa con controles para TV. No guarda enlaces.",
                     color = Color(0xFF66757F),
                     fontSize = 9.sp
                 )

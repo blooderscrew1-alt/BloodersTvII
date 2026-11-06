@@ -46,6 +46,7 @@ import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -80,6 +81,7 @@ import com.example.data.model.PlaylistItem
 import com.example.data.player.SmartPlayerManager
 import com.example.data.repository.IptvRepository
 import com.example.ui.components.VideoPlayerView
+import com.example.ui.components.VideoShareDialog
 import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
@@ -108,6 +110,7 @@ fun FullscreenPlayerScreen(
     var showChannelDrawer by remember { mutableStateOf(false) }
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var openedVlcFor by remember { mutableStateOf<String?>(null) }
+    var showShareDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(mp2Audio, activeItem.id) {
         if (mp2Audio && openedVlcFor != activeItem.id) {
@@ -277,7 +280,7 @@ fun FullscreenPlayerScreen(
 
                     Spacer(modifier = Modifier.width(12.dp))
 
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = activeItem.name,
                             color = Color.White,
@@ -288,6 +291,21 @@ fun FullscreenPlayerScreen(
                             text = activeItem.category,
                             color = Color(0xFFB0BEC5),
                             fontSize = 12.sp
+                        )
+                    }
+
+                    // Share the current video address, or hand it to an
+                    // external player that starts its own fullscreen window.
+                    IconButton(
+                        onClick = { showShareDialog = true },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color(0x66000000))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Compartir video",
+                            tint = Color.White
                         )
                     }
                 }
@@ -478,6 +496,14 @@ fun FullscreenPlayerScreen(
                     }
                 }
             }
+        }
+
+        if (showShareDialog) {
+            VideoShareDialog(
+                url = activeItem.streamUrl,
+                title = activeItem.name,
+                onDismiss = { showShareDialog = false }
+            )
         }
 
         // Side Drawer Channel List (Matches Screenshot 2 "Lista de canales")

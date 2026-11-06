@@ -22,14 +22,19 @@ object NativeHlsResolver {
         val path = runCatching { android.net.Uri.parse(url).path.orEmpty() }
             .getOrDefault("")
         return host.endsWith("tukiplay.com") && path.startsWith("/embed/") ||
-            host.endsWith("vimeus.com")
+            host.endsWith("vimeus.com") ||
+            host.endsWith("vimeus.net")
     }
 
     suspend fun resolve(pageUrl: String): String? = withContext(Dispatchers.IO) {
         try {
             val host = runCatching { android.net.Uri.parse(pageUrl).host.orEmpty().lowercase() }
                 .getOrDefault("")
-            if (host.endsWith("vimeus.com")) resolveVimeus(pageUrl) else resolveTuki(pageUrl)
+            if (host.endsWith("vimeus.com") || host.endsWith("vimeus.net")) {
+                resolveVimeus(pageUrl)
+            } else {
+                resolveTuki(pageUrl)
+            }
         } catch (_: Throwable) {
             null
         }
@@ -75,18 +80,27 @@ object NativeHlsResolver {
 
     private fun resolveVimeus(pageUrl: String): String? {
         val html = get(pageUrl, pageUrl) ?: return null
+        // New platform and legacy page both expose a JSON "embeds" array.
         val data = Regex(
             """<script[^>]*type="text/json"[^>]*id="data"[^>]*>(.*?)</script>""",
             RegexOption.DOT_MATCHES_ALL
-        ).find(html)?.groupValues?.getOrNull(1) ?: return null
-        val json = runCatching { JSONObject(data) }.getOrNull() ?: return null
-        val embed = json.optJSONArray("embeds")?.optJSONObject(0)?.optString("url") ?: return null
-        if (!embed.startsWith("http")) return null
-        val raw = get(embed, pageUrl) ?: return null
+        ).find(html)?.groupValues?.getOrNull(1)
+        val json = data?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val embed = json?.optJSONArray("embeds")?.optJSONObject(0)?.optString("url")
+            ?: Regex(""""(?:embed_url|url)"\s*:\s*"(https?[^"]+)"""")
+                .find(html)?.groupValues?.getOrNull(1)
+        if (embed.isNullOrBlank()) {
+            return directM3u8(html)
+        }
+        val resolved = if (embed.startsWith("http")) embed else pageUrl
+        val raw = if (resolved == pageUrl) html else (get(resolved, pageUrl) ?: return null)
         val unpacked = unpackPacker(raw) ?: raw
-        return Regex("""https?[^"'\\\s]+\.m3u8[^"'\\\s]*""")
-            .find(unpacked)?.value?.replace("\\/", "/")
+        return directM3u8(unpacked)
     }
+
+    private fun directM3u8(source: String): String? =
+        Regex("""https?[^"'\\\s]+\.m3u8[^"'\\\s]*""")
+            .find(source)?.value?.replace("\\/", "/")
 
     private fun unpackPacker(source: String): String? {
         val match = Regex(

@@ -262,7 +262,7 @@ fun UnlimplaySettingsContent(
                     Text("• Catálogo de tendencias de películas y series.", color = Color(0xFFAFC0CE), fontSize = 11.sp)
                     Text("• Anime desde TMDB (animación japonesa).", color = Color(0xFFAFC0CE), fontSize = 11.sp)
                     Text("• Búsqueda multi-título con la misma API Key.", color = Color(0xFFAFC0CE), fontSize = 11.sp)
-                    Text("• Reproducción directa en el iframe; no se extraen servidores.", color = Color(0xFFAFC0CE), fontSize = 11.sp)
+                    Text("• Reproducción directa a pantalla completa; la app no guarda enlaces.", color = Color(0xFFAFC0CE), fontSize = 11.sp)
                 }
             }
         }

@@ -1,12 +1,14 @@
 package com.example.player
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.TextView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -16,6 +18,8 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.ui.PlayerView
+import com.example.ui.components.openVideoFullscreen
+import com.example.ui.components.shareVideoLink
 
 /**
  * Native HLS player used as a fallback for old WebViews. It avoids loading
@@ -37,6 +41,15 @@ class NativeHlsActivity : Activity() {
 
         val url = intent.getStringExtra(EXTRA_URL).orEmpty()
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        val referer = intent.getStringExtra(EXTRA_REFERER)
+            .orEmpty()
+            .ifBlank { "https://vimeos.net/" }
+        val userAgent = intent.getStringExtra(EXTRA_USER_AGENT)
+            .orEmpty()
+            .ifBlank {
+                "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 " +
+                    "(KHTML, like Gecko) Chrome/66.0.3359.158 Mobile Safari/537.36"
+            }
         if (url.isBlank()) {
             finish()
             return
@@ -69,20 +82,36 @@ class NativeHlsActivity : Activity() {
                 )
             )
         }
+
+        val shareButton = ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_menu_share)
+            setColorFilter(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Compartir video"
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setPadding(18, 18, 18, 18)
+            setOnClickListener { showShareDialog(url, title.ifBlank { "Video" }) }
+        }
+        root.addView(
+            shareButton,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply { topMargin = 10; rightMargin = 18 }
+        )
         setContentView(root)
 
         val exo = ExoPlayer.Builder(this).build()
         player = exo
         playerView.player = exo
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(
-                "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/66.0.3359.158 Mobile Safari/537.36"
-            )
+            .setUserAgent(userAgent)
             .setDefaultRequestProperties(
                 mapOf(
-                    "Referer" to "https://vimeos.net/",
-                    "Origin" to "https://vimeos.net"
+                    "Referer" to referer,
+                    "Origin" to referer.trimEnd('/')
                 )
             )
         val source = HlsMediaSource.Factory(http)
@@ -100,6 +129,18 @@ class NativeHlsActivity : Activity() {
         exo.playWhenReady = true
     }
 
+    private fun showShareDialog(url: String, title: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Compartir video")
+            .setMessage("Comparte el enlace o ábrelo en otra app a pantalla completa.")
+            .setPositiveButton("Compartir") { _, _ -> shareVideoLink(this, url, title) }
+            .setNegativeButton("Abrir en pantalla completa") { _, _ ->
+                openVideoFullscreen(this, url)
+            }
+            .setNeutralButton("Cancelar", null)
+            .show()
+    }
+
     override fun onStop() {
         super.onStop()
         player?.pause()
@@ -114,5 +155,7 @@ class NativeHlsActivity : Activity() {
     companion object {
         const val EXTRA_URL = "extra_url"
         const val EXTRA_TITLE = "extra_title"
+        const val EXTRA_REFERER = "extra_referer"
+        const val EXTRA_USER_AGENT = "extra_user_agent"
     }
 }
