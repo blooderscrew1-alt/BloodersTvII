@@ -2,7 +2,9 @@ package com.example.ui.screens
 
 import android.app.Activity
 import android.content.pm.ActivityInfo
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -111,6 +113,8 @@ fun FullscreenPlayerScreen(
     var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
     var openedVlcFor by remember { mutableStateOf<String?>(null) }
     var showShareDialog by remember { mutableStateOf(false) }
+    var exitHintVisible by remember { mutableStateOf(false) }
+    var lastBackPressAt by remember { mutableStateOf(0L) }
 
     LaunchedEffect(mp2Audio, activeItem.id) {
         if (mp2Audio && openedVlcFor != activeItem.id) {
@@ -173,12 +177,35 @@ fun FullscreenPlayerScreen(
         }
     }
 
-    // Handle back button
+    // Back always reveals the icon menu. Only a quick second press leaves the
+    // player, so an accidental Back cannot interrupt playback.
     BackHandler {
-        if (showChannelDrawer) {
-            showChannelDrawer = false
-        } else {
+        if (showShareDialog) {
+            showShareDialog = false
+            return@BackHandler
+        }
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBackPressAt in 0..2_000L) {
+            lastBackPressAt = 0L
+            exitHintVisible = false
             onClose()
+        } else {
+            lastBackPressAt = now
+            showChannelDrawer = false
+            showControls = true
+            exitHintVisible = true
+            Toast.makeText(
+                context,
+                "Pulsa Atrás otra vez para salir",
+                Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    LaunchedEffect(exitHintVisible) {
+        if (exitHintVisible) {
+            delay(2_000L)
+            exitHintVisible = false
         }
     }
 
@@ -236,6 +263,21 @@ fun FullscreenPlayerScreen(
             resizeMode = resizeMode,
             modifier = Modifier.fillMaxSize()
         )
+
+        if (exitHintVisible) {
+            Text(
+                text = "Pulsa Atrás otra vez para salir",
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 96.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xE6000000))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            )
+        }
 
         // Overlay Controls (Matches Screenshot 2!)
         AnimatedVisibility(

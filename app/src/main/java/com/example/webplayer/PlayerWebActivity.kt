@@ -102,6 +102,7 @@ import com.example.extensions.WebExtension
 import com.example.ui.components.VideoShareDialog
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -177,6 +178,9 @@ class PlayerWebActivity : ComponentActivity() {
         private fun mobileUserAgent(major: Int): String =
             "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Mobile Safari/537.36"
         private val SPEEDS = floatArrayOf(1f, 1.25f, 1.5f, 2f)
+
+        /** Two quick Back presses are needed to leave the player. */
+        private const val BACK_EXIT_WINDOW_MS = 2_000L
     }
 
     private lateinit var webView: WebView
@@ -210,6 +214,9 @@ class PlayerWebActivity : ComponentActivity() {
     private var pointerMode by mutableStateOf(false)
     private var pointerX by mutableFloatStateOf(0.5f)
     private var pointerY by mutableFloatStateOf(0.5f)
+    private var exitHintVisible by mutableStateOf(false)
+    private var lastBackPressAt: Long = 0L
+    private var exitHintJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -270,6 +277,7 @@ class PlayerWebActivity : ComponentActivity() {
                     pointerY = pointerY,
                     shareUrl = startUrl,
                     embeddedPlayer = useIframe,
+                    exitHintVisible = exitHintVisible,
                     onBack = { handleBack() },
                     onReload = { retry() },
                     onToggleDesktop = { toggleDesktopMode() },
@@ -506,7 +514,7 @@ class PlayerWebActivity : ComponentActivity() {
                 }
                 KeyEvent.KEYCODE_BACK -> {
                     if (event.action == KeyEvent.ACTION_DOWN) {
-                        pointerMode = false
+                        handleBack()
                         return true
                     }
                 }
@@ -943,22 +951,39 @@ class PlayerWebActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Back never closes the player on the first press: it reveals the icon
+     * menu. A second press inside [BACK_EXIT_WINDOW_MS] leaves the player, so
+     * a single accidental Back cannot stop the playback.
+     */
     private fun handleBack() {
-        when {
-            pointerMode -> pointerMode = false
-            customView != null -> {
-                val view = customView
-                if (view != null) {
-                    (view.parent as? ViewGroup)?.removeView(view)
-                }
-                customView = null
-                isFullscreenVideo = false
-                customViewCallback?.onCustomViewHidden()
-                customViewCallback = null
-                controlsVisible = true
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastBackPressAt in 0..BACK_EXIT_WINDOW_MS) {
+            lastBackPressAt = 0L
+            exitHintVisible = false
+            exitHintJob?.cancel()
+            finish()
+            return
+        }
+        lastBackPressAt = now
+
+        pointerMode = false
+        if (customView != null) {
+            val view = customView
+            if (view != null) {
+                (view.parent as? ViewGroup)?.removeView(view)
             }
-            webView.canGoBack() -> webView.goBack()
-            else -> finish()
+            customView = null
+            isFullscreenVideo = false
+            customViewCallback?.onCustomViewHidden()
+            customViewCallback = null
+        }
+        controlsVisible = true
+        exitHintVisible = true
+        exitHintJob?.cancel()
+        exitHintJob = lifecycleScope.launch {
+            delay(BACK_EXIT_WINDOW_MS)
+            exitHintVisible = false
         }
     }
 
@@ -1075,6 +1100,7 @@ private fun PlayerWebScreen(
     pointerY: Float,
     shareUrl: String,
     embeddedPlayer: Boolean,
+    exitHintVisible: Boolean,
     onBack: () -> Unit,
     onReload: () -> Unit,
     onToggleDesktop: () -> Unit,
@@ -1086,11 +1112,17 @@ private fun PlayerWebScreen(
     onHideControls: () -> Unit,
     onClose: () -> Unit
 ) {
-    BackHandler { onBack() }
-
     var shareVisible by remember { mutableStateOf(false) }
     var pointerHintVisible by remember { mutableStateOf(false) }
     var webControlsHintVisible by remember { mutableStateOf(false) }
+
+    BackHandler {
+        if (shareVisible) {
+            shareVisible = false
+        } else {
+            onBack()
+        }
+    }
 
     LaunchedEffect(embeddedPlayer, isLoading, pointerMode) {
         if (embeddedPlayer && !isLoading && !pointerMode) {
@@ -1277,7 +1309,20 @@ private fun PlayerWebScreen(
             }
         }
 
-        if (webControlsHintVisible && !pointerMode) {
+        if (exitHintVisible) {
+            Text(
+                text = "Pulsa Atrás otra vez para salir",
+                color = Color.White,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 18.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color(0xE6000000))
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+            )
+        } else if (webControlsHintVisible && !pointerMode) {
             Text(
                 text = "Idioma / Servidores: pulsa MENÚ o el puntero de la barra superior",
                 color = Color.White,

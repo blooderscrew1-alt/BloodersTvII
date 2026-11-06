@@ -4,12 +4,15 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.graphics.Color
 import android.os.Bundle
+import android.os.SystemClock
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.TextView
+import android.widget.Toast
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -28,6 +31,9 @@ import com.example.ui.components.shareVideoLink
 @androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 class NativeHlsActivity : Activity() {
     private var player: ExoPlayer? = null
+    private var playerView: PlayerView? = null
+    private var lastBackPressAt: Long = 0L
+    private var shareDialog: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,6 +70,7 @@ class NativeHlsActivity : Activity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
+        this.playerView = playerView
         root.addView(playerView)
         if (title.isNotBlank()) {
             val label = TextView(this).apply {
@@ -129,8 +136,33 @@ class NativeHlsActivity : Activity() {
         exo.playWhenReady = true
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (shareDialog?.isShowing == true) {
+            return super.dispatchKeyEvent(event)
+        }
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastBackPressAt in 0..2_000L) {
+                    lastBackPressAt = 0L
+                    finish()
+                } else {
+                    lastBackPressAt = now
+                    playerView?.showController()
+                    Toast.makeText(
+                        this,
+                        "Pulsa Atrás otra vez para salir",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     private fun showShareDialog(url: String, title: String) {
-        AlertDialog.Builder(this)
+        shareDialog = AlertDialog.Builder(this)
             .setTitle("Compartir video")
             .setMessage("Comparte el enlace o ábrelo en otra app a pantalla completa.")
             .setPositiveButton("Compartir") { _, _ -> shareVideoLink(this, url, title) }
@@ -138,6 +170,7 @@ class NativeHlsActivity : Activity() {
                 openVideoFullscreen(this, url)
             }
             .setNeutralButton("Cancelar", null)
+            .setOnDismissListener { shareDialog = null }
             .show()
     }
 
