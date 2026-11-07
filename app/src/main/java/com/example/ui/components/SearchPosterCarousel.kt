@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -32,10 +34,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -44,6 +51,7 @@ import androidx.compose.ui.input.key.onKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -115,6 +123,11 @@ fun SearchPosterCarousel(
             }
             val interactionSource = remember(page) { MutableInteractionSource() }
             val isFocused by interactionSource.collectIsFocusedAsState()
+            val focusGlow by animateFloatAsState(
+                targetValue = if (isFocused) 1f else 0f,
+                animationSpec = tween(durationMillis = 180),
+                label = "search_poster_focus_glow"
+            )
 
             LaunchedEffect(isFocused, page) {
                 if (isFocused) {
@@ -130,12 +143,15 @@ fun SearchPosterCarousel(
                         val relative =
                             (page - pagerState.currentPage) - pagerState.currentPageOffsetFraction
                         val distance = abs(relative).coerceAtMost(1.6f)
-                        val scale = 1f - (distance * 0.22f)
+                        val baseScale = 1f - (distance * 0.22f)
+                        val scale = if (isFocused) 1.05f else baseScale
                         scaleX = scale
                         scaleY = scale
-                        alpha = (1f - distance * 0.40f).coerceIn(0.32f, 1f)
-                        rotationY = (-relative * 26f).coerceIn(-30f, 30f)
-                        translationY = distance * 10.dp.toPx()
+                        alpha = if (isFocused) 1f else {
+                            (1f - distance * 0.40f).coerceIn(0.32f, 1f)
+                        }
+                        rotationY = if (isFocused) 0f else (-relative * 26f).coerceIn(-30f, 30f)
+                        translationY = if (isFocused) 0f else distance * 10.dp.toPx()
                         cameraDistance = 8f * density.density
                     }
                     .focusable(interactionSource = interactionSource)
@@ -166,6 +182,29 @@ fun SearchPosterCarousel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(cardHeight)
+                        .drawBehind {
+                            if (focusGlow <= 0.01f) return@drawBehind
+                            val radius = 10.dp.toPx()
+                            for (index in 0..2) {
+                                val spread =
+                                    ((index * 5f) + 5f).dp.toPx() * focusGlow
+                                drawRoundRect(
+                                    color = accentColor.copy(
+                                        alpha = focusGlow * (0.5f - index * 0.16f)
+                                    ),
+                                    topLeft = Offset(-spread, -spread),
+                                    size = Size(
+                                        size.width + spread * 2f,
+                                        size.height + spread * 2f
+                                    ),
+                                    cornerRadius = CornerRadius(radius + spread),
+                                    style = Stroke(
+                                        width = ((index * 1.6f) + 3f).dp.toPx()
+                                    )
+                                )
+                            }
+                        }
+                        .testTag("search_poster_focus_glow")
                         .shadow(
                             elevation = if (selected) 24.dp else 4.dp,
                             shape = RoundedCornerShape(10.dp),

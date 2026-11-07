@@ -76,6 +76,7 @@ object SettingsBackupManager {
             put("searchPosterScale", repository.searchPosterScale.value)
             put("blockGamblingAds", repository.blockGamblingAds.value)
             put("playerMode", repository.playerMode.value)
+            put("ambilightFix", repository.ambilightFix.value)
             put("homeProvider", repository.homeProvider.value)
             put("parentalPin", repository.parentalPin.value)
             put("lockedCategories", JSONArray(repository.lockedCategories.value.toList()))
@@ -149,6 +150,9 @@ object SettingsBackupManager {
             }
             if (settings.has("playerMode")) {
                 repository.setPlayerMode(settings.optString("playerMode", "auto"))
+            }
+            if (settings.has("ambilightFix")) {
+                repository.setAmbilightFix(settings.optBoolean("ambilightFix", false))
             }
             if (settings.has("homeProvider")) {
                 repository.setHomeProvider(settings.optString("homeProvider", "tukiplay"))

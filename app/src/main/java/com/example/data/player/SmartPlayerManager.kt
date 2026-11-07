@@ -102,6 +102,10 @@ class SmartPlayerManager(private val context: Context) {
     private var currentBufferMode: BufferMode = BufferMode.SMOOTH_LOW_SPEED
     private var currentStreamUrl: String? = null
 
+    fun isAmbilightFixEnabled(): Boolean =
+        context.getSharedPreferences("blooders_tv_prefs", Context.MODE_PRIVATE)
+            .getBoolean("ambilight_fix", false)
+
     fun getPlayer(): ExoPlayer {
         if (exoPlayer == null) {
             buildPlayer(currentBufferMode)

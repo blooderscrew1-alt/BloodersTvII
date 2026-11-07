@@ -39,8 +39,8 @@ android {
     applicationId = "com.aistudio.blooderstv.kjmnqx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 82
-    versionName = "2.79"
+    versionCode = 83
+    versionName = "2.80"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

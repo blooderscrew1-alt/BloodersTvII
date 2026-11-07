@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -79,6 +79,7 @@ fun SettingsScreen(
     val lockedCategories by repository.lockedCategories.collectAsState()
     val blockGamblingAds by repository.blockGamblingAds.collectAsState()
     val playerMode by repository.playerMode.collectAsState()
+    val ambilightFix by repository.ambilightFix.collectAsState()
     val videoSources by repository.videoSources.collectAsState()
     val homeProvider by repository.homeProvider.collectAsState()
 
@@ -448,6 +449,46 @@ fun SettingsScreen(
                     color = Color(0xFF8F9DAA),
                     fontSize = 10.sp
                 )
+            }
+        }
+
+        item {
+            SettingsCard(
+                title = "Fix Ambilight / Captura de Pantalla (ESP32 / LEDs)",
+                subtitle = "Permite que Hyperion, Ambilight ESP32, Hue Stream y apps de captura lean la imagen del video sin pantalla negra.",
+                icon = Icons.Default.Tv,
+                primaryColor = primaryColor
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = if (ambilightFix) {
+                                "Modo textura activado"
+                            } else {
+                                "Modo textura desactivado"
+                            },
+                            color = Color.White,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Usa TextureView en el reproductor HLS. Reinicia la reproducción para aplicar el cambio.",
+                            color = Color(0xFF8F9DAA),
+                            fontSize = 10.sp
+                        )
+                    }
+                    Switch(
+                        checked = ambilightFix,
+                        onCheckedChange = { repository.setAmbilightFix(it) },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.Black,
+                            checkedTrackColor = primaryColor
+                        )
+                    )
+                }
             }
         }
 

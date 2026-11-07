@@ -98,6 +98,9 @@ class IptvRepository(private val context: Context) {
     private val _playerMode = MutableStateFlow("auto")
     val playerMode: StateFlow<String> = _playerMode.asStateFlow()
 
+    private val _ambilightFix = MutableStateFlow(false)
+    val ambilightFix: StateFlow<Boolean> = _ambilightFix.asStateFlow()
+
     private val _videoSources = MutableStateFlow(DEFAULT_VIDEO_SOURCES)
     val videoSources: StateFlow<List<VideoSourcePreference>> = _videoSources.asStateFlow()
 
@@ -317,6 +320,7 @@ class IptvRepository(private val context: Context) {
         _parentalPin.value = pin
         _blockGamblingAds.value = prefs.getBoolean("block_gambling_ads", true)
         _playerMode.value = prefs.getString("player_mode", "auto") ?: "auto"
+        _ambilightFix.value = prefs.getBoolean("ambilight_fix", false)
         _homeProvider.value = prefs.getString("home_provider", "tukiplay") ?: "tukiplay"
         loadVideoSources()
 
@@ -1000,6 +1004,11 @@ class IptvRepository(private val context: Context) {
         val clean = mode.takeIf { it == "tv" || it == "phone" } ?: "auto"
         _playerMode.value = clean
         prefs.edit().putString("player_mode", clean).apply()
+    }
+
+    fun setAmbilightFix(enabled: Boolean) {
+        _ambilightFix.value = enabled
+        prefs.edit().putBoolean("ambilight_fix", enabled).apply()
     }
 
     fun setHomeProvider(provider: String) {

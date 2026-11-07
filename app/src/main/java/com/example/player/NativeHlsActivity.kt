@@ -7,6 +7,8 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -62,13 +64,24 @@ class NativeHlsActivity : Activity() {
         }
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        val playerView = PlayerView(this).apply {
+        val ambilightFix = getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
+            .getBoolean("ambilight_fix", false)
+        val playerView = if (ambilightFix) {
+            LayoutInflater.from(this)
+                .inflate(com.example.R.layout.view_player_texture, null) as PlayerView
+        } else {
+            PlayerView(this)
+        }
+        playerView.apply {
             useController = true
             setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
+            if (ambilightFix) {
+                setLayerType(View.LAYER_TYPE_NONE, null)
+            }
         }
         this.playerView = playerView
         root.addView(playerView)
