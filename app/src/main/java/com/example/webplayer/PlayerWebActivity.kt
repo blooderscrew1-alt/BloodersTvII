@@ -52,6 +52,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdsClick
 import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DesktopWindows
 import androidx.compose.material.icons.filled.MoreVert
@@ -97,8 +98,10 @@ import com.example.BuildConfig
 import com.example.extensions.ExtensionEngine
 import com.example.data.nativeplayer.UnlimplayResolver
 import com.example.data.webepisodes.WebEpisodeWatchStore
+import com.example.data.model.VideoFitMode
 import com.example.extensions.ExtensionNetworkFilter
 import com.example.extensions.WebExtension
+import com.example.ui.components.VideoFitDialog
 import com.example.ui.components.VideoShareDialog
 import com.example.ui.theme.MyApplicationTheme
 import kotlinx.coroutines.Dispatchers
@@ -203,6 +206,7 @@ class PlayerWebActivity : ComponentActivity() {
     private var extensionScriptHandler: ScriptHandler? = null
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var customFitButton: View? = null
 
     private var controlsVisible by mutableStateOf(true)
     private var isPip by mutableStateOf(false)
@@ -219,6 +223,12 @@ class PlayerWebActivity : ComponentActivity() {
     private var exitHintVisible by mutableStateOf(false)
     private var lastBackPressAt: Long = 0L
     private var exitHintJob: Job? = null
+    private var videoFitMode by mutableStateOf(VideoFitMode.AUTO)
+
+    @Volatile
+    private var videoFitModeId: String = VideoFitMode.AUTO.id
+    private var showVideoFitDialog by mutableStateOf(false)
+    private var webVideoPlaying by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -241,6 +251,11 @@ class PlayerWebActivity : ComponentActivity() {
         useIframe = intent.getBooleanExtra(EXTRA_USE_IFRAME, false)
         blockGamblingAds = getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
             .getBoolean("block_gambling_ads", true)
+        videoFitMode = VideoFitMode.fromId(
+            getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
+                .getString("video_fit_mode", "auto")
+        )
+        videoFitModeId = videoFitMode.id
         disableBuiltinAdblock =
             intent.getBooleanExtra(EXTRA_DISABLE_BUILTIN_ADBLOCK, false)
         pageTitle = intent.getStringExtra(EXTRA_TITLE).orEmpty()
@@ -262,9 +277,11 @@ class PlayerWebActivity : ComponentActivity() {
         legacyWebView = tvMode && chromeMajor in 1..79
         installDocumentStartExtensions()
         setupAutoNext()
+        setupVideoFit()
 
         setContent {
             MyApplicationTheme {
+                Box(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
                 PlayerWebScreen(
                     webView = webView,
                     title = pageTitle.ifBlank { "NSRPlay" },
@@ -282,6 +299,8 @@ class PlayerWebActivity : ComponentActivity() {
                     shareUrl = startUrl,
                     embeddedPlayer = useIframe,
                     exitHintVisible = exitHintVisible,
+                    videoFitMode = videoFitMode,
+                    onOpenVideoFit = { showVideoFitDialog = true },
                     onBack = { handleBack() },
                     onReload = { retry() },
                     onToggleDesktop = { toggleDesktopMode() },
@@ -293,11 +312,21 @@ class PlayerWebActivity : ComponentActivity() {
                     onHideControls = { controlsVisible = false },
                     onClose = { finish() }
                 )
+                if (showVideoFitDialog) {
+                    VideoFitDialog(
+                        current = videoFitMode,
+                        primaryColor = Color(0xFFCCFF00),
+                        onSelect = { changeVideoFitMode(it) },
+                        onDismiss = { showVideoFitDialog = false },
+                        videoDetected = webVideoPlaying
+                    )
+                }
+                }
             }
         }
 
         if (startUrl.isBlank()) {
-            errorMessage = "No se recibiÃ³ un enlace de reproducciÃ³n."
+            errorMessage = "No se recibió un enlace de reproducción."
             isLoading = false
         } else {
             if (UnlimplayResolver.supports(startUrl)) {
@@ -607,6 +636,42 @@ class PlayerWebActivity : ComponentActivity() {
         }
     }
 
+    private fun changeVideoFitMode(mode: VideoFitMode) {
+        videoFitMode = mode
+        videoFitModeId = mode.id
+        showVideoFitDialog = false
+        getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
+            .edit()
+            .putString("video_fit_mode", mode.id)
+            .apply()
+        webView.evaluateJavascript(
+            "window.__bloodersFitTick && window.__bloodersFitTick()",
+            null
+        )
+    }
+
+    @SuppressLint("JavascriptInterface")
+    private fun setupVideoFit() {
+        webView.addJavascriptInterface(VideoFitBridge(), PlayerVideoFit.BRIDGE_NAME)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                PlayerVideoFit.SCRIPT,
+                setOf("*")
+            )
+        }
+    }
+
+    private inner class VideoFitBridge {
+        @JavascriptInterface
+        fun getMode(): String = videoFitModeId
+
+        @JavascriptInterface
+        fun onVideoState(playing: Boolean, width: Int, height: Int) {
+            runOnUiThread { webVideoPlaying = playing && width > 0 && height > 0 }
+        }
+    }
+
     private fun dispatchTap(x: Float, y: Float) {
         val now = SystemClock.uptimeMillis()
         val down = MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0)
@@ -881,6 +946,7 @@ class PlayerWebActivity : ComponentActivity() {
                     view?.evaluateJavascript(PlayerAdBlocker.PAGE_SCRIPT, null)
                 }
                 view?.evaluateJavascript(PlayerAdBlocker.AUTOPLAY_SCRIPT, null)
+                view?.evaluateJavascript(PlayerVideoFit.SCRIPT, null)
                 if (episodeIndex in 0 until episodeUrls.lastIndex) {
                     view?.evaluateJavascript(AUTO_NEXT_SCRIPT, null)
                 }
@@ -921,7 +987,7 @@ class PlayerWebActivity : ComponentActivity() {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
                     isLoading = false
-                    errorMessage = "No se pudo abrir el reproductor. Revisa tu conexiÃ³n e intÃ©ntalo de nuevo."
+                    errorMessage = "No se pudo abrir el reproductor. Revisa tu conexión e inténtalo de nuevo."
                 }
             }
         }
@@ -958,9 +1024,35 @@ class PlayerWebActivity : ComponentActivity() {
                     )
                 )
                 view.setBackgroundColor(AndroidColor.BLACK)
+
+                // The provider's native fullscreen view is added above the
+                // Compose UI. Keep one small native shortcut above it so the
+                // fit controls remain reachable in that state.
+                val density = resources.displayMetrics.density
+                val fitButton = android.widget.ImageButton(this@PlayerWebActivity).apply {
+                    setImageResource(android.R.drawable.ic_menu_crop)
+                    setColorFilter(AndroidColor.WHITE)
+                    setBackgroundColor(0x99000000.toInt())
+                    contentDescription = "Sin barras negras"
+                    isFocusable = true
+                    isFocusableInTouchMode = true
+                    setOnClickListener { showVideoFitDialog = true }
+                }
+                decor?.addView(
+                    fitButton,
+                    FrameLayout.LayoutParams(
+                        (46 * density).toInt(),
+                        (46 * density).toInt(),
+                        android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.END
+                    ).apply {
+                        rightMargin = (12 * density).toInt()
+                    }
+                )
+                customFitButton = fitButton
             }
 
             override fun onHideCustomView() {
+                removeCustomFitButton()
                 val view = customView ?: return
                 (view.parent as? ViewGroup)?.removeView(view)
                 customView = null
@@ -993,8 +1085,19 @@ class PlayerWebActivity : ComponentActivity() {
      * menu. A second press inside [BACK_EXIT_WINDOW_MS] leaves the player, so
      * a single accidental Back cannot stop the playback.
      */
+    private fun removeCustomFitButton() {
+        customFitButton?.let { button ->
+            (button.parent as? ViewGroup)?.removeView(button)
+        }
+        customFitButton = null
+    }
+
     private fun handleBack() {
         val now = SystemClock.elapsedRealtime()
+        if (showVideoFitDialog) {
+            showVideoFitDialog = false
+            return
+        }
         if (now - lastBackPressAt in 0..BACK_EXIT_WINDOW_MS) {
             lastBackPressAt = 0L
             exitHintVisible = false
@@ -1006,6 +1109,7 @@ class PlayerWebActivity : ComponentActivity() {
 
         pointerMode = false
         if (customView != null) {
+            removeCustomFitButton()
             val view = customView
             if (view != null) {
                 (view.parent as? ViewGroup)?.removeView(view)
@@ -1107,6 +1211,7 @@ class PlayerWebActivity : ComponentActivity() {
 
     override fun onDestroy() {
         try {
+            removeCustomFitButton()
             customView?.let { view -> (view.parent as? ViewGroup)?.removeView(view) }
             customView = null
             if (::webView.isInitialized) {
@@ -1138,6 +1243,8 @@ private fun PlayerWebScreen(
     shareUrl: String,
     embeddedPlayer: Boolean,
     exitHintVisible: Boolean,
+    videoFitMode: VideoFitMode,
+    onOpenVideoFit: () -> Unit,
     onBack: () -> Unit,
     onReload: () -> Unit,
     onToggleDesktop: () -> Unit,
@@ -1202,6 +1309,39 @@ private fun PlayerWebScreen(
                 .fillMaxSize()
                 .testTag("nsrplay_webview")
         )
+
+        if (!isPip && !isFullscreenVideo) {
+            // A compact floating control stays over the provider's own UI. It
+            // is separate from the top bar so it does not compete with the web
+            // player's language/server controls. It remains visible even when
+            // the app controls auto-hide, because provider fullscreen modes
+            // often cover the rest of the Compose UI.
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .padding(end = 12.dp)
+                    .size(42.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x99000000))
+                    .border(
+                        width = if (videoFitMode.isActive) 2.dp else 1.dp,
+                        color = if (videoFitMode.isActive) Color(0xFFCCFF00)
+                        else Color(0x55FFFFFF),
+                        shape = CircleShape
+                    )
+                    .clickable(onClick = onOpenVideoFit)
+                    .focusable()
+                    .testTag("player_video_fit_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.AspectRatio,
+                    contentDescription = "Sin barras negras: ${videoFitMode.label}",
+                    tint = if (videoFitMode.isActive) Color(0xFFCCFF00) else Color.White,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
 
         if (isLoading && progress in 1..99) {
             LinearProgressIndicator(
@@ -1534,4 +1674,3 @@ private fun ControlIcon(
         )
     }
 }
-

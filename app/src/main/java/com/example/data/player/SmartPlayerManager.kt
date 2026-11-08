@@ -8,6 +8,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
@@ -98,6 +99,9 @@ class SmartPlayerManager(private val context: Context) {
 
     private val _playbackEnded = MutableStateFlow(false)
     val playbackEnded: StateFlow<Boolean> = _playbackEnded.asStateFlow()
+
+    private val _videoAspectRatio = MutableStateFlow(0f)
+    val videoAspectRatio: StateFlow<Float> = _videoAspectRatio.asStateFlow()
 
     private var currentBufferMode: BufferMode = BufferMode.SMOOTH_LOW_SPEED
     private var currentStreamUrl: String? = null
@@ -212,6 +216,16 @@ class SmartPlayerManager(private val context: Context) {
 
                     override fun onTracksChanged(tracks: Tracks) {
                         checkUnsupportedAudio(tracks)
+                    }
+
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        _videoAspectRatio.value = if (videoSize.height > 0 &&
+                            videoSize.width > 0
+                        ) {
+                            videoSize.width.toFloat() / videoSize.height.toFloat()
+                        } else {
+                            0f
+                        }
                     }
 
                     override fun onPlayerError(error: PlaybackException) {

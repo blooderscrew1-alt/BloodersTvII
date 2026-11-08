@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
@@ -80,6 +81,7 @@ fun SettingsScreen(
     val blockGamblingAds by repository.blockGamblingAds.collectAsState()
     val playerMode by repository.playerMode.collectAsState()
     val ambilightFix by repository.ambilightFix.collectAsState()
+    val videoFitMode by repository.videoFitMode.collectAsState()
     val videoSources by repository.videoSources.collectAsState()
     val homeProvider by repository.homeProvider.collectAsState()
 
@@ -488,6 +490,35 @@ fun SettingsScreen(
                             checkedTrackColor = primaryColor
                         )
                     )
+                }
+            }
+        }
+
+        item {
+            SettingsCard(
+                title = "Sin barras negras",
+                subtitle = "Detecta el video reproduciendo y estira o rellena la pantalla. También puedes cambiarlo desde el botón sobre cada reproductor.",
+                icon = Icons.Default.AspectRatio,
+                primaryColor = primaryColor
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    com.example.data.model.VideoFitMode.entries.forEach { mode ->
+                        val selected = videoFitMode == mode
+                        Button(
+                            onClick = { repository.setVideoFitMode(mode) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (selected) primaryColor else Color(0xFF1E2833),
+                                contentColor = if (selected) Color.Black else Color.White
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "${mode.label} · ${mode.description}",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
                 }
             }
         }

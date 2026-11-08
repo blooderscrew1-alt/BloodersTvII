@@ -77,6 +77,7 @@ object SettingsBackupManager {
             put("blockGamblingAds", repository.blockGamblingAds.value)
             put("playerMode", repository.playerMode.value)
             put("ambilightFix", repository.ambilightFix.value)
+            put("videoFitMode", repository.videoFitMode.value.id)
             put("homeProvider", repository.homeProvider.value)
             put("parentalPin", repository.parentalPin.value)
             put("lockedCategories", JSONArray(repository.lockedCategories.value.toList()))
@@ -153,6 +154,13 @@ object SettingsBackupManager {
             }
             if (settings.has("ambilightFix")) {
                 repository.setAmbilightFix(settings.optBoolean("ambilightFix", false))
+            }
+            if (settings.has("videoFitMode")) {
+                repository.setVideoFitMode(
+                    com.example.data.model.VideoFitMode.fromId(
+                        settings.optString("videoFitMode", "auto")
+                    )
+                )
             }
             if (settings.has("homeProvider")) {
                 repository.setHomeProvider(settings.optString("homeProvider", "tukiplay"))

@@ -69,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -80,11 +81,14 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import com.example.data.iptv.IptvEpisode
 import com.example.data.model.ItemType
 import com.example.data.model.PlaylistItem
+import com.example.data.model.VideoFitMode
 import com.example.data.player.SmartPlayerManager
 import com.example.data.repository.IptvRepository
+import com.example.ui.components.VideoFitDialog
 import com.example.ui.components.VideoPlayerView
 import com.example.ui.components.VideoShareDialog
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -98,9 +102,12 @@ fun FullscreenPlayerScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val configuration = LocalConfiguration.current
     val allItems by repository.items.collectAsState()
     val watchedIds by repository.watchedEpisodeIds.collectAsState()
     val isPlaying by playerManager.isPlaying.collectAsState()
+    val videoAspectRatio by playerManager.videoAspectRatio.collectAsState()
+    val videoFitMode by repository.videoFitMode.collectAsState()
     val mp2Audio by playerManager.mp2Audio.collectAsState()
     val currentPos by playerManager.currentPosition.collectAsState()
     val duration by playerManager.duration.collectAsState()
@@ -110,11 +117,28 @@ fun FullscreenPlayerScreen(
     var activeItem by remember { mutableStateOf(currentItem) }
     var showControls by remember { mutableStateOf(true) }
     var showChannelDrawer by remember { mutableStateOf(false) }
-    var resizeMode by remember { mutableIntStateOf(AspectRatioFrameLayout.RESIZE_MODE_FIT) }
+    var showFitDialog by remember { mutableStateOf(false) }
     var openedVlcFor by remember { mutableStateOf<String?>(null) }
     var showShareDialog by remember { mutableStateOf(false) }
     var exitHintVisible by remember { mutableStateOf(false) }
     var lastBackPressAt by remember { mutableStateOf(0L) }
+
+    val screenAspectRatio = if (configuration.screenHeightDp > 0) {
+        configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat()
+    } else {
+        16f / 9f
+    }
+    val autoFill = videoFitMode == VideoFitMode.AUTO &&
+        videoAspectRatio > 0f &&
+        abs(videoAspectRatio - screenAspectRatio) > 0.06f
+    val effectiveResizeMode = when (videoFitMode) {
+        VideoFitMode.AUTO ->
+            if (autoFill) AspectRatioFrameLayout.RESIZE_MODE_FILL
+            else AspectRatioFrameLayout.RESIZE_MODE_FIT
+        VideoFitMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+        VideoFitMode.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        VideoFitMode.FIT, VideoFitMode.OFF -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+    }
 
     LaunchedEffect(mp2Audio, activeItem.id) {
         if (mp2Audio && openedVlcFor != activeItem.id) {
@@ -182,6 +206,10 @@ fun FullscreenPlayerScreen(
     BackHandler {
         if (showShareDialog) {
             showShareDialog = false
+            return@BackHandler
+        }
+        if (showFitDialog) {
+            showFitDialog = false
             return@BackHandler
         }
         val now = SystemClock.elapsedRealtime()
@@ -260,7 +288,7 @@ fun FullscreenPlayerScreen(
         // Video Player View
         VideoPlayerView(
             playerManager = playerManager,
-            resizeMode = resizeMode,
+            resizeMode = effectiveResizeMode,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -480,25 +508,26 @@ fun FullscreenPlayerScreen(
                                 )
                             }
 
-                            // Aspect Ratio Mode toggle (Fit / Zoom / Fill)
+                            // Sin barras negras: abre las opciones de detección
+                            // y estirado/relleno del video.
                             Box(
                                 modifier = Modifier
                                     .size(34.dp)
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF1E2833))
-                                    .clickable {
-                                        resizeMode = when (resizeMode) {
-                                            AspectRatioFrameLayout.RESIZE_MODE_FIT -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_FILL
-                                            else -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                    .background(
+                                        if (videoFitMode.isActive) {
+                                            primaryColor.copy(alpha = 0.22f)
+                                        } else {
+                                            Color(0xFF1E2833)
                                         }
-                                    },
+                                    )
+                                    .clickable { showFitDialog = true },
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.AspectRatio,
-                                    contentDescription = "Relación de aspecto",
-                                    tint = Color.White,
+                                    contentDescription = "Sin barras negras: ${videoFitMode.label}",
+                                    tint = if (videoFitMode.isActive) primaryColor else Color.White,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
@@ -545,6 +574,19 @@ fun FullscreenPlayerScreen(
                 url = activeItem.streamUrl,
                 title = activeItem.name,
                 onDismiss = { showShareDialog = false }
+            )
+        }
+
+        if (showFitDialog) {
+            VideoFitDialog(
+                current = videoFitMode,
+                primaryColor = primaryColor,
+                videoDetected = videoAspectRatio > 0f && isPlaying,
+                onSelect = {
+                    repository.setVideoFitMode(it)
+                    showFitDialog = false
+                },
+                onDismiss = { showFitDialog = false }
             )
         }
 

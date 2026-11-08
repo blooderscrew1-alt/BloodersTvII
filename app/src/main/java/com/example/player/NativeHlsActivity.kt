@@ -20,11 +20,15 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.data.model.VideoFitMode
 import com.example.ui.components.openVideoFullscreen
 import com.example.ui.components.shareVideoLink
+import kotlin.math.abs
 
 /**
  * Native HLS player used as a fallback for old WebViews. It avoids loading
@@ -36,6 +40,8 @@ class NativeHlsActivity : Activity() {
     private var playerView: PlayerView? = null
     private var lastBackPressAt: Long = 0L
     private var shareDialog: AlertDialog? = null
+    private var videoFitMode = VideoFitMode.AUTO
+    private var videoAspectRatio = 0f
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -64,8 +70,9 @@ class NativeHlsActivity : Activity() {
         }
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
-        val ambilightFix = getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
-            .getBoolean("ambilight_fix", false)
+        val prefs = getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
+        videoFitMode = VideoFitMode.fromId(prefs.getString("video_fit_mode", "auto"))
+        val ambilightFix = prefs.getBoolean("ambilight_fix", false)
         val playerView = if (ambilightFix) {
             LayoutInflater.from(this)
                 .inflate(com.example.R.layout.view_player_texture, null) as PlayerView
@@ -121,11 +128,33 @@ class NativeHlsActivity : Activity() {
                 Gravity.TOP or Gravity.END
             ).apply { topMargin = 10; rightMargin = 18 }
         )
+
+        val fitButton = ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_menu_crop)
+            setColorFilter(
+                if (videoFitMode.isActive) Color.WHITE else Color.LTGRAY
+            )
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Sin barras negras: ${videoFitMode.label}"
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setPadding(18, 18, 18, 18)
+            setOnClickListener { showVideoFitDialog() }
+        }
+        root.addView(
+            fitButton,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply { topMargin = 10; rightMargin = 82 }
+        )
         setContentView(root)
 
         val exo = ExoPlayer.Builder(this).build()
         player = exo
         playerView.player = exo
+        applyVideoFit()
         val http = DefaultHttpDataSource.Factory()
             .setUserAgent(userAgent)
             .setDefaultRequestProperties(
@@ -144,9 +173,58 @@ class NativeHlsActivity : Activity() {
             override fun onPlaybackStateChanged(state: Int) {
                 android.util.Log.d("NativeHls", "state=" + state)
             }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                videoAspectRatio = if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoSize.width.toFloat() / videoSize.height.toFloat()
+                } else {
+                    0f
+                }
+                applyVideoFit()
+            }
         })
         exo.prepare()
         exo.playWhenReady = true
+    }
+
+    private fun applyVideoFit() {
+        val screenAspect = if (resources.displayMetrics.heightPixels > 0) {
+            resources.displayMetrics.widthPixels.toFloat() /
+                resources.displayMetrics.heightPixels.toFloat()
+        } else {
+            16f / 9f
+        }
+        val resizeMode = when (videoFitMode) {
+            VideoFitMode.AUTO -> if (videoAspectRatio > 0f &&
+                abs(videoAspectRatio - screenAspect) > 0.06f
+            ) {
+                AspectRatioFrameLayout.RESIZE_MODE_FILL
+            } else {
+                AspectRatioFrameLayout.RESIZE_MODE_FIT
+            }
+            VideoFitMode.STRETCH -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+            VideoFitMode.CROP -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+            VideoFitMode.FIT, VideoFitMode.OFF -> AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        playerView?.resizeMode = resizeMode
+    }
+
+    private fun showVideoFitDialog() {
+        val modes = VideoFitMode.entries
+        val labels = modes.map { "${it.label} · ${it.description}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Sin barras negras")
+            .setSingleChoiceItems(labels, modes.indexOf(videoFitMode)) { dialog, which ->
+                videoFitMode = modes[which]
+                getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
+                    .edit()
+                    .putString("video_fit_mode", videoFitMode.id)
+                    .apply()
+                applyVideoFit()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Cerrar", null)
+            .show()
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

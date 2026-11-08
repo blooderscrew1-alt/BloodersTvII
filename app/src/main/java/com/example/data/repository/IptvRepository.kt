@@ -102,6 +102,25 @@ class IptvRepository(private val context: Context) {
     private val _ambilightFix = MutableStateFlow(false)
     val ambilightFix: StateFlow<Boolean> = _ambilightFix.asStateFlow()
 
+    private val _videoFitMode = MutableStateFlow(com.example.data.model.VideoFitMode.AUTO)
+    val videoFitMode: StateFlow<com.example.data.model.VideoFitMode> =
+        _videoFitMode.asStateFlow()
+
+    private val videoFitPrefListener =
+        SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+            if (key == "video_fit_mode") {
+                _videoFitMode.value = com.example.data.model.VideoFitMode.fromId(
+                    prefs.getString("video_fit_mode", "auto")
+                )
+            }
+        }
+
+    init {
+        // The web and native-HLS players change this preference from their own
+        // activities. Keep the repository's flow in sync when they return.
+        prefs.registerOnSharedPreferenceChangeListener(videoFitPrefListener)
+    }
+
     private val _videoSources = MutableStateFlow(DEFAULT_VIDEO_SOURCES)
     val videoSources: StateFlow<List<VideoSourcePreference>> = _videoSources.asStateFlow()
 
@@ -322,6 +341,9 @@ class IptvRepository(private val context: Context) {
         _blockGamblingAds.value = prefs.getBoolean("block_gambling_ads", true)
         _playerMode.value = prefs.getString("player_mode", "auto") ?: "auto"
         _ambilightFix.value = prefs.getBoolean("ambilight_fix", false)
+        _videoFitMode.value = com.example.data.model.VideoFitMode.fromId(
+            prefs.getString("video_fit_mode", "auto")
+        )
         _homeProvider.value = prefs.getString("home_provider", "tukiplay") ?: "tukiplay"
         loadVideoSources()
 
@@ -1010,6 +1032,11 @@ class IptvRepository(private val context: Context) {
     fun setAmbilightFix(enabled: Boolean) {
         _ambilightFix.value = enabled
         prefs.edit().putBoolean("ambilight_fix", enabled).apply()
+    }
+
+    fun setVideoFitMode(mode: com.example.data.model.VideoFitMode) {
+        _videoFitMode.value = mode
+        prefs.edit().putString("video_fit_mode", mode.id).apply()
     }
 
     fun setHomeProvider(provider: String) {
