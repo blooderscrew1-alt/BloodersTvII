@@ -59,8 +59,9 @@ import com.example.data.unlimplay.UnlimplayType
 import com.example.ui.components.ContinueWatchingGrid
 import com.example.data.tmdbembed.TmdbEmbedSource
 import com.example.data.unlimplay.UnlimplayCatalogCache
+import com.example.ui.components.MovieMasterBadgeColor
 import com.example.ui.components.NsrPlayRow
-import com.example.ui.components.TukiPlayRow
+import com.example.ui.components.TmdbEmbedRow
 import com.example.ui.components.UnlimplayRow
 import com.example.ui.components.VimeusRow
 import com.example.ui.components.NumberedPosterCard
@@ -92,6 +93,7 @@ fun MoviesScreen(
     val vimeusState by VimeusCatalogCache.state(VimeusType.MOVIE).collectAsState()
     val tmdbState by UnlimplayCatalogCache.state(UnlimplayType.MOVIE).collectAsState()
     var selectedTuki by remember { mutableStateOf<UnlimplayMedia?>(null) }
+    var selectedMovieMaster by remember { mutableStateOf<UnlimplayMedia?>(null) }
     var selectedNsr by remember { mutableStateOf<NsrMedia?>(null) }
     var selectedVimeus by remember { mutableStateOf<VimeusMedia?>(null) }
     var selectedUnlimplay by remember { mutableStateOf<UnlimplayMedia?>(null) }
@@ -100,9 +102,20 @@ fun MoviesScreen(
         when (homeProvider) {
             "nsr" -> NsrPlayCatalogCache.ensureLoaded(context, NsrMediaType.MOVIE)
             "vimeus" -> VimeusCatalogCache.ensureLoaded(context, VimeusType.MOVIE)
-            "unlimplay", "tukiplay" ->
+            "unlimplay", "tukiplay", "moviemaster" ->
                 UnlimplayCatalogCache.ensureLoaded(context, UnlimplayType.MOVIE)
         }
+    }
+
+    selectedMovieMaster?.let { media ->
+        TmdbEmbedDetailScreen(
+            source = TmdbEmbedSource.MOVIEMASTER,
+            media = media,
+            repository = unlimplayRepository,
+            primaryColor = primaryColor,
+            onBack = { selectedMovieMaster = null }
+        )
+        return
     }
 
     selectedTuki?.let { media ->
@@ -327,8 +340,8 @@ fun MoviesScreen(
                 )
             }
             "tukiplay" -> item {
-                TukiPlayRow(
-                    title = "TukiPlay Â· PelÃ­culas",
+                TmdbEmbedRow(
+                    title = "TukiPlay · Películas",
                     state = tmdbState,
                     primaryColor = primaryColor,
                     onItemClick = { selectedTuki = it },
@@ -340,6 +353,25 @@ fun MoviesScreen(
                             context, UnlimplayType.MOVIE, force = true
                         )
                     }
+                )
+            }
+            "moviemaster" -> item {
+                TmdbEmbedRow(
+                    title = "MovieMaster · Películas",
+                    state = tmdbState,
+                    primaryColor = primaryColor,
+                    onItemClick = { selectedMovieMaster = it },
+                    onLoadMore = {
+                        UnlimplayCatalogCache.loadMore(context, UnlimplayType.MOVIE)
+                    },
+                    onRetry = {
+                        UnlimplayCatalogCache.ensureLoaded(
+                            context, UnlimplayType.MOVIE, force = true
+                        )
+                    },
+                    badgeText = "MOVIEMASTER",
+                    badgeColor = MovieMasterBadgeColor,
+                    serviceName = "MovieMaster"
                 )
             }
         }

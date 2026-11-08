@@ -4,7 +4,7 @@ import com.example.data.unlimplay.UnlimplayMedia
 import com.example.data.unlimplay.UnlimplayType
 
 /**
- * TMDB-id based iframe providers. Both expose a simple movie/series endpoint
+ * TMDB-id based iframe providers. They expose a simple movie/series endpoint
  * and use the same metadata that the app already gets from TMDB.
  */
 enum class TmdbEmbedSource(
@@ -13,25 +13,28 @@ enum class TmdbEmbedSource(
     val baseUrl: String
 ) {
     FACILITOPLAY("facilitoplay", "FACILITOPLAY", "https://facilitoplay.com"),
+    MOVIEMASTER("moviemaster", "MOVIEMASTER", "https://api.moviemaster.lat"),
     TUKIPLAY("tukiplay", "TUKIPLAY", "https://tukiplay.com");
 
-    fun embedUrl(media: UnlimplayMedia, season: Int = 1, episode: Int = 1): String {
-        val path = when (media.type) {
-            UnlimplayType.MOVIE -> when (this) {
-                FACILITOPLAY -> "/e/pelicula/${media.id}"
-                TUKIPLAY -> "/embed/movie/${media.id}"
+    fun embedUrl(media: UnlimplayMedia, season: Int = 1, episode: Int = 1): String =
+        when (this) {
+            MOVIEMASTER -> when (media.type) {
+                UnlimplayType.MOVIE ->
+                    "$baseUrl/e/movie/${media.id}?autoplay=1"
+                UnlimplayType.ANIME, UnlimplayType.SERIES ->
+                    "$baseUrl/e/tv/${media.id}/$season/$episode?autoplay=1"
             }
-            UnlimplayType.ANIME -> when (this) {
-                FACILITOPLAY -> "/e/anime/${media.id}/$season/$episode"
-                TUKIPLAY -> "/embed/tv/${media.id}/$season/$episode"
+            FACILITOPLAY -> when (media.type) {
+                UnlimplayType.MOVIE -> "$baseUrl/e/pelicula/${media.id}"
+                UnlimplayType.ANIME -> "$baseUrl/e/anime/${media.id}/$season/$episode"
+                UnlimplayType.SERIES -> "$baseUrl/e/serie/${media.id}/$season/$episode"
             }
-            UnlimplayType.SERIES -> when (this) {
-                FACILITOPLAY -> "/e/serie/${media.id}/$season/$episode"
-                TUKIPLAY -> "/embed/tv/${media.id}/$season/$episode"
+            TUKIPLAY -> when (media.type) {
+                UnlimplayType.MOVIE -> "$baseUrl/embed/movie/${media.id}"
+                UnlimplayType.ANIME,
+                UnlimplayType.SERIES -> "$baseUrl/embed/tv/${media.id}/$season/$episode"
             }
         }
-        return "$baseUrl$path"
-    }
 
     fun watchKey(media: UnlimplayMedia, season: Int, episode: Int): String =
         "$id:${media.type.path}:${media.id}:$season:$episode"

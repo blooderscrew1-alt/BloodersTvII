@@ -46,6 +46,7 @@ class IptvRepository(private val context: Context) {
             VideoSourcePreference("vimeus", true),
             VideoSourcePreference("unlimplay", true),
             VideoSourcePreference("facilitoplay", true),
+            VideoSourcePreference("moviemaster", true),
             VideoSourcePreference("tukiplay", true)
         )
     }
@@ -1013,7 +1014,7 @@ class IptvRepository(private val context: Context) {
 
     fun setHomeProvider(provider: String) {
         val clean = provider.takeIf {
-            it in setOf("nsr", "tukiplay", "vimeus", "unlimplay", "none")
+            it in setOf("nsr", "tukiplay", "moviemaster", "vimeus", "unlimplay", "none")
         } ?: "tukiplay"
         _homeProvider.value = clean
         prefs.edit().putString("home_provider", clean).apply()

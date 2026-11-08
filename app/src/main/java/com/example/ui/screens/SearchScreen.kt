@@ -1,4 +1,4 @@
-﻿package com.example.ui.screens
+package com.example.ui.screens
 
 
 import androidx.compose.foundation.background
@@ -95,6 +95,7 @@ import com.example.data.unlimplay.UnlimplayType
 import com.example.data.vimeus.VimeusMedia
 import com.example.data.vimeus.VimeusRepository
 import com.example.data.vimeus.VimeusType
+import com.example.ui.components.MovieMasterBadgeColor
 import com.example.ui.components.NsrBadgeColor
 import com.example.ui.components.SearchPosterCarousel
 import com.example.ui.components.SearchPosterItem
@@ -501,6 +502,7 @@ fun SearchScreen(
     }
 
     val showFacilitoplay = showUnlimplay && "facilitoplay" in enabledSources
+    val showMovieMaster = showUnlimplay && "moviemaster" in enabledSources
     val showTukiplay = showUnlimplay && "tukiplay" in enabledSources
     val facilitoplayBadgeColor = Color(0xFF00C2A8)
     val facilitoplayPosterItems = remember(unlimplayVisibleResults) {
@@ -517,6 +519,27 @@ fun SearchScreen(
                 subtitle = listOfNotNull(
                     media.year,
                     media.rating?.let { "★. %.1f".format(it) }
+                ).joinToString(" · ").ifBlank { null },
+                isWatched = false
+            )
+        }
+    }
+
+    val movieMasterBadgeColor = MovieMasterBadgeColor
+    val movieMasterPosterItems = remember(unlimplayVisibleResults) {
+        unlimplayVisibleResults.map { media ->
+            SearchPosterItem(
+                key = "moviemaster:${media.id}",
+                title = media.title,
+                posterUrl = media.posterUrl,
+                typeLabel = when (media.type) {
+                    UnlimplayType.MOVIE -> "Película"
+                    UnlimplayType.SERIES -> "Serie"
+                    UnlimplayType.ANIME -> "Anime"
+                },
+                subtitle = listOfNotNull(
+                    media.year,
+                    media.rating?.let { "★ %.1f".format(it) }
                 ).joinToString(" · ").ifBlank { null },
                 isWatched = false
             )
@@ -619,6 +642,22 @@ fun SearchScreen(
                 }
             )
         )
+        if (showMovieMaster) add(
+            ProviderSectionUi(
+                id = "moviemaster",
+                label = "MovieMaster",
+                badgeColor = movieMasterBadgeColor,
+                items = movieMasterPosterItems,
+                resultCount = unlimplayVisibleResults.size,
+                isLoading = unlimplayLoading,
+                error = unlimplayError,
+                emptyMessage = "MovieMaster no devolvió títulos para \"$unlimplaySubmittedQuery\".",
+                onRetry = { submitUnlimplaySearch() },
+                onOpen = { index ->
+                    selectedEmbed = TmdbEmbedSource.MOVIEMASTER to unlimplayVisibleResults[index]
+                }
+            )
+        )
         if (showTukiplay) add(
             ProviderSectionUi(
                 id = "tukiplay",
@@ -669,7 +708,7 @@ fun SearchScreen(
             },
             placeholder = {
                 Text(
-                    "Buscar en IPTV, NSRPlay, Vimeus y FacilitoPlay...",
+                    "Buscar en IPTV, NSRPlay, Vimeus, Unlimplay y MovieMaster...",
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -896,7 +935,7 @@ fun SearchScreen(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
-                        text = "Escribe y pulsa OK o la lupa para buscar en tus listas IPTV y en NSRPlay, Vimeus y Unlimplay.",
+                        text = "Escribe y pulsa OK o la lupa para buscar en tus listas IPTV, NSRPlay, Vimeus, Unlimplay y MovieMaster.",
                         color = Color(0xFF8F9DAA),
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center
@@ -957,7 +996,7 @@ fun SearchScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = if (showNsr || showVimeus || showUnlimplay) {
-                            "No se encontraron coincidencias para \"$query\" en tus listas, NSRPlay, Vimeus, Unlimplay ni FacilitoPlay."
+                            "No se encontraron coincidencias para \"$query\" en tus listas, NSRPlay, Vimeus, Unlimplay ni MovieMaster."
                         } else {
                             "No se encontraron coincidencias para \"$query\" en tus listas IPTV."
                         },

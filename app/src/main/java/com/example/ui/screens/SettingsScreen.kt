@@ -502,6 +502,7 @@ fun SettingsScreen(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         "tukiplay" to "TukiPlay",
+                        "moviemaster" to "MovieMaster",
                         "nsr" to "NSRPlay",
                         "vimeus" to "Vimeus",
                         "unlimplay" to "Unlimplay",
@@ -542,6 +543,7 @@ fun SettingsScreen(
                                     "vimeus" -> "Vimeus"
                                     "unlimplay" -> "Unlimplay"
                                     "facilitoplay" -> "FacilitoPlay"
+                                    "moviemaster" -> "MovieMaster"
                                     "tukiplay" -> "TukiPlay"
                                     else -> source.id
                                 },

@@ -37,9 +37,10 @@ import com.example.data.unlimplay.UnlimplayMedia
 import com.example.data.unlimplay.UnlimplayType
 
 val TukiPlayBadgeColor = Color(0xFFFFB300)
+val MovieMasterBadgeColor = Color(0xFFE50914)
 
 @Composable
-fun TukiPlayRow(
+fun TmdbEmbedRow(
     title: String,
     state: UnlimplayCatalogUiState,
     primaryColor: Color,
@@ -47,7 +48,10 @@ fun TukiPlayRow(
     onItemClick: (UnlimplayMedia) -> Unit,
     onLoadMore: () -> Unit,
     onRetry: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    badgeText: String = "TUKIPLAY",
+    badgeColor: Color = TukiPlayBadgeColor,
+    serviceName: String = "TukiPlay"
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         Row(
@@ -57,11 +61,11 @@ fun TukiPlayRow(
             Box(
                 modifier = Modifier
                     .clip(RoundedCornerShape(4.dp))
-                    .background(TukiPlayBadgeColor)
+                    .background(badgeColor)
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = "TUKIPLAY",
+                    text = badgeText,
                     color = Color.Black,
                     fontSize = 8.sp,
                     fontWeight = FontWeight.Black
@@ -111,7 +115,7 @@ fun TukiPlayRow(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Cargando catálogo Unlimplay...",
+                        text = "Cargando catálogo $serviceName...",
                         color = Color(0xFF8F9DAA),
                         fontSize = 11.sp
                     )
@@ -120,7 +124,7 @@ fun TukiPlayRow(
 
             state.items.isEmpty() -> {
                 Text(
-                    text = "Unlimplay no devolvió títulos en este momento.",
+                    text = "$serviceName no devolvió títulos en este momento.",
                     color = Color(0xFF8F9DAA),
                     fontSize = 11.sp
                 )
@@ -138,9 +142,9 @@ fun TukiPlayRow(
                             subtitle = listOfNotNull(
                                 media.year,
                                 media.rating?.let { "★ %.1f".format(it) }
-                            ).joinToString(" · ").ifBlank { "Unlimplay" },
-                            badge = "TUKIPLAY",
-                            badgeColor = TukiPlayBadgeColor,
+                            ).joinToString(" · ").ifBlank { serviceName },
+                            badge = badgeText,
+                            badgeColor = badgeColor,
                             isWatched = watchedKeys.contains(media.watchKey()),
                             onClick = { onItemClick(media) },
                             primaryColor = primaryColor
