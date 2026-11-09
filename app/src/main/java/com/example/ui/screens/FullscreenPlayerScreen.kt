@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -66,9 +67,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -122,6 +126,8 @@ fun FullscreenPlayerScreen(
     var showShareDialog by remember { mutableStateOf(false) }
     var exitHintVisible by remember { mutableStateOf(false) }
     var lastBackPressAt by remember { mutableStateOf(0L) }
+    val channelListFocusRequester = remember { FocusRequester() }
+    val drawerFocusRequester = remember { FocusRequester() }
 
     val screenAspectRatio = if (configuration.screenHeightDp > 0) {
         configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat()
@@ -193,11 +199,28 @@ fun FullscreenPlayerScreen(
         }
     }
 
-    // Auto hide controls after 4 seconds
-    LaunchedEffect(showControls) {
-        if (showControls) {
+    // Auto hide controls after 4 seconds, but keep them while the channel
+    // drawer is open.
+    LaunchedEffect(showControls, showChannelDrawer) {
+        if (showControls && !showChannelDrawer) {
             delay(4500)
             showControls = false
+        }
+    }
+
+    LaunchedEffect(showControls, showChannelDrawer) {
+        if (showControls && !showChannelDrawer) {
+            // AnimatedVisibility needs one frame before its child can take
+            // focus on a TV box.
+            delay(200)
+            runCatching { channelListFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(showChannelDrawer) {
+        if (showChannelDrawer) {
+            delay(100)
+            runCatching { drawerFocusRequester.requestFocus() }
         }
     }
 
@@ -241,39 +264,57 @@ fun FullscreenPlayerScreen(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
-            .clickable { showControls = !showControls }
+            .pointerInput(showControls) {
+                detectTapGestures { showControls = !showControls }
+            }
             .onKeyEvent { keyEvent ->
                 if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
                     when (keyEvent.nativeKeyEvent.keyCode) {
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                            showControls = !showControls
-                            true
+                            // With the menu open, let the focused button handle
+                            // OK. Consuming it here used to close the menu as
+                            // soon as it appeared.
+                            if (!showControls) {
+                                showControls = true
+                                true
+                            } else {
+                                false
+                            }
                         }
                         KeyEvent.KEYCODE_DPAD_UP -> {
-                            val navItems = if (hasEpisodeQueue) {
-                                episodeQueue.map { it.item }
+                            if (showControls || showChannelDrawer) {
+                                // Let D-pad navigation reach the menu buttons.
+                                false
                             } else {
-                                channelList
+                                val navItems = if (hasEpisodeQueue) {
+                                    episodeQueue.map { it.item }
+                                } else {
+                                    channelList
+                                }
+                                val idx = navItems.indexOfFirst { it.id == activeItem.id }
+                                if (idx != -1 && idx > 0) {
+                                    switchTo(navItems[idx - 1])
+                                }
+                                showControls = true
+                                true
                             }
-                            val idx = navItems.indexOfFirst { it.id == activeItem.id }
-                            if (idx != -1 && idx > 0) {
-                                switchTo(navItems[idx - 1])
-                            }
-                            showControls = true
-                            true
                         }
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
-                            val navItems = if (hasEpisodeQueue) {
-                                episodeQueue.map { it.item }
+                            if (showControls || showChannelDrawer) {
+                                false
                             } else {
-                                channelList
+                                val navItems = if (hasEpisodeQueue) {
+                                    episodeQueue.map { it.item }
+                                } else {
+                                    channelList
+                                }
+                                val idx = navItems.indexOfFirst { it.id == activeItem.id }
+                                if (idx != -1 && idx < navItems.size - 1) {
+                                    switchTo(navItems[idx + 1])
+                                }
+                                showControls = true
+                                true
                             }
-                            val idx = navItems.indexOfFirst { it.id == activeItem.id }
-                            if (idx != -1 && idx < navItems.size - 1) {
-                                switchTo(navItems[idx + 1])
-                            }
-                            showControls = true
-                            true
                         }
                         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
                             playerManager.togglePlayPause()
@@ -497,6 +538,8 @@ fun FullscreenPlayerScreen(
                                     .size(34.dp)
                                     .clip(RoundedCornerShape(6.dp))
                                     .background(if (showChannelDrawer) primaryColor else primaryColor.copy(alpha = 0.9f))
+                                    .focusRequester(channelListFocusRequester)
+                                    .focusable()
                                     .clickable { showChannelDrawer = !showChannelDrawer },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -624,7 +667,10 @@ fun FullscreenPlayerScreen(
                             fontSize = 14.sp
                         )
 
-                        IconButton(onClick = { showChannelDrawer = false }) {
+                        IconButton(
+                            onClick = { showChannelDrawer = false },
+                            modifier = Modifier.focusRequester(drawerFocusRequester)
+                        ) {
                             Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = Color.White)
                         }
                     }

@@ -69,7 +69,7 @@ object PlayerVideoFit {
             }
 
             function clear(v) {
-                if (!v) return;
+                if (!v || !v.__bloodersFit) return;
                 try {
                     v.style.removeProperty('object-fit');
                     v.style.removeProperty('object-position');
@@ -140,22 +140,22 @@ object PlayerVideoFit {
             }
 
             function tick() {
-                try { applyMode(); } catch (e) {}
+                try {
+                    if (document.hidden) return;
+                    applyMode();
+                } catch (e) {}
             }
 
             window.__bloodersFitTick = tick;
             tick();
-            setInterval(tick, 500);
+            // A single low-frequency poll is enough to catch late video
+            // insertion without keeping a MutationObserver busy on ad-heavy
+            // pages. Playback events handle the normal case immediately.
+            setInterval(tick, 800);
             document.addEventListener('play', tick, true);
             document.addEventListener('pause', tick, true);
             document.addEventListener('loadedmetadata', tick, true);
             document.addEventListener('resize', tick, true);
-            try {
-                new MutationObserver(tick).observe(document.documentElement, {
-                    childList: true,
-                    subtree: true
-                });
-            } catch (e) {}
         })();
     """.trimIndent()
 }

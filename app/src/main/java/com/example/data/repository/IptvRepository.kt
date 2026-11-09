@@ -93,6 +93,9 @@ class IptvRepository(private val context: Context) {
     private val _searchPosterScale = MutableStateFlow(0.5f)
     val searchPosterScale: StateFlow<Float> = _searchPosterScale.asStateFlow()
 
+    private val _searchHistory = MutableStateFlow<List<String>>(emptyList())
+    val searchHistory: StateFlow<List<String>> = _searchHistory.asStateFlow()
+
     private val _blockGamblingAds = MutableStateFlow(true)
     val blockGamblingAds: StateFlow<Boolean> = _blockGamblingAds.asStateFlow()
 
@@ -152,6 +155,7 @@ class IptvRepository(private val context: Context) {
 
     init {
         loadSettings()
+        loadSearchHistory()
         loadHistory()
         _watchedEpisodeIds.value = prefs.getStringSet("watched_episode_ids", emptySet()) ?: emptySet()
         loadFavorites()
@@ -1010,6 +1014,39 @@ class IptvRepository(private val context: Context) {
     fun setBufferMode(mode: BufferMode) {
         _bufferMode.value = mode
         prefs.edit().putString("buffer_mode", mode.name).apply()
+    }
+
+    private fun loadSearchHistory() {
+        val raw = prefs.getString("search_history", null).orEmpty()
+        _searchHistory.value = raw
+            .split('\n')
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(10)
+    }
+
+    fun addSearchHistory(query: String) {
+        val clean = query.trim()
+        if (clean.length < 2) return
+        val updated = (listOf(clean) + _searchHistory.value.filterNot {
+            it.equals(clean, ignoreCase = true)
+        }).take(10)
+        _searchHistory.value = updated
+        prefs.edit().putString("search_history", updated.joinToString("\n")).apply()
+    }
+
+    fun removeSearchHistory(query: String) {
+        val updated = _searchHistory.value.filterNot {
+            it.equals(query, ignoreCase = true)
+        }
+        _searchHistory.value = updated
+        prefs.edit().putString("search_history", updated.joinToString("\n")).apply()
+    }
+
+    fun clearSearchHistory() {
+        _searchHistory.value = emptyList()
+        prefs.edit().remove("search_history").apply()
     }
 
     fun setSearchPosterScale(scale: Float) {

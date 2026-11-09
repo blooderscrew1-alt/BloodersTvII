@@ -26,6 +26,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
@@ -118,6 +119,7 @@ fun SearchScreen(
     val watchedVimeus by repository.vimeusWatched.collectAsState()
     val watchedUnlimplay by repository.unlimplayWatched.collectAsState()
     val videoSources by repository.videoSources.collectAsState()
+    val searchHistory by repository.searchHistory.collectAsState()
     val enabledSources = remember(videoSources) {
         videoSources.filter { it.enabled }.map { it.id }.toSet()
     }
@@ -272,8 +274,11 @@ fun SearchScreen(
         }
     }
 
-    fun runSearch() {
-        val cleanQuery = query.trim()
+    fun runSearch(searchText: String = query) {
+        if (query != searchText) {
+            query = searchText
+        }
+        val cleanQuery = searchText.trim()
         iptvSubmittedQuery = if (cleanQuery.length >= 2) cleanQuery else ""
         submitNsrSearch()
         // Stagger the remaining providers so a low-end TV box is not
@@ -286,6 +291,7 @@ fun SearchScreen(
         }
         keyboard?.hide()
         if (cleanQuery.length >= 2) {
+            repository.addSearchHistory(cleanQuery)
             isSearchBarVisible = false
         }
     }
@@ -461,8 +467,8 @@ fun SearchScreen(
         }
     }
 
-    val vimeusPosterItems = remember(vimeusVisibleResults, watchedVimeus) {
-        vimeusVisibleResults.map { media ->
+    val vimeusPosterItems = remember(showVimeus, vimeusVisibleResults, watchedVimeus) {
+        if (!showVimeus) emptyList() else vimeusVisibleResults.map { media ->
             SearchPosterItem(
                 key = "vimeus:${media.id}",
                 title = media.title,
@@ -481,8 +487,8 @@ fun SearchScreen(
         }
     }
 
-    val unlimplayPosterItems = remember(unlimplayVisibleResults, watchedUnlimplay) {
-        unlimplayVisibleResults.map { media ->
+    val unlimplayPosterItems = remember(showUnlimplay, unlimplayVisibleResults, watchedUnlimplay) {
+        if (!showUnlimplay) emptyList() else unlimplayVisibleResults.map { media ->
             SearchPosterItem(
                 key = "unlimplay:${media.id}",
                 title = media.title,
@@ -505,8 +511,8 @@ fun SearchScreen(
     val showMovieMaster = showUnlimplay && "moviemaster" in enabledSources
     val showTukiplay = showUnlimplay && "tukiplay" in enabledSources
     val facilitoplayBadgeColor = Color(0xFF00C2A8)
-    val facilitoplayPosterItems = remember(unlimplayVisibleResults) {
-        unlimplayVisibleResults.map { media ->
+    val facilitoplayPosterItems = remember(showFacilitoplay, unlimplayVisibleResults) {
+        if (!showFacilitoplay) emptyList() else unlimplayVisibleResults.map { media ->
             SearchPosterItem(
                 key = "facilitoplay:${media.id}",
                 title = media.title,
@@ -526,8 +532,8 @@ fun SearchScreen(
     }
 
     val movieMasterBadgeColor = MovieMasterBadgeColor
-    val movieMasterPosterItems = remember(unlimplayVisibleResults) {
-        unlimplayVisibleResults.map { media ->
+    val movieMasterPosterItems = remember(showMovieMaster, unlimplayVisibleResults) {
+        if (!showMovieMaster) emptyList() else unlimplayVisibleResults.map { media ->
             SearchPosterItem(
                 key = "moviemaster:${media.id}",
                 title = media.title,
@@ -547,8 +553,8 @@ fun SearchScreen(
     }
 
     val tukiplayBadgeColor = Color(0xFFFFB300)
-    val tukiplayPosterItems = remember(unlimplayVisibleResults) {
-        unlimplayVisibleResults.map { media ->
+    val tukiplayPosterItems = remember(showTukiplay, unlimplayVisibleResults) {
+        if (!showTukiplay) emptyList() else unlimplayVisibleResults.map { media ->
             SearchPosterItem(
                 key = "tukiplay:${media.id}",
                 title = media.title,
@@ -567,8 +573,8 @@ fun SearchScreen(
         }
     }
 
-    val nsrPosterItems = remember(nsrVisibleResults, watchedNsr) {
-        nsrVisibleResults.map { media ->
+    val nsrPosterItems = remember(showNsr, nsrVisibleResults, watchedNsr) {
+        if (!showNsr) emptyList() else nsrVisibleResults.map { media ->
             SearchPosterItem(
                 key = "nsr:${media.slug}",
                 title = media.title,
@@ -779,6 +785,80 @@ fun SearchScreen(
                 }
                 .testTag("iptv_search_input")
         )
+        }
+
+        if (isSearchBarVisible && query.isBlank() && searchHistory.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Búsquedas recientes",
+                    color = Color(0xFF8F9DAA),
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(
+                    onClick = { repository.clearSearchHistory() },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
+                ) {
+                    Text("Borrar todo", color = Color(0xFFFF8A96), fontSize = 10.sp)
+                }
+            }
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(end = 12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(searchHistory, key = { it }) { term ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(Color(0xFF141F2B))
+                            .border(1.dp, Color(0xFF233242), RoundedCornerShape(50))
+                            .padding(start = 11.dp, end = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = term,
+                            color = Color(0xFFD8E2EC),
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clickable {
+                                    query = term
+                                    iptvSubmittedQuery = ""
+                                    nsrResults = emptyList()
+                                    nsrError = null
+                                    nsrLoading = false
+                                    vimeusResults = emptyList()
+                                    vimeusError = null
+                                    vimeusLoading = false
+                                    unlimplayResults = emptyList()
+                                    unlimplayError = null
+                                    unlimplayLoading = false
+                                    runSearch(term)
+                                }
+                                .padding(vertical = 7.dp, horizontal = 2.dp)
+                        )
+                        IconButton(
+                            onClick = { repository.removeSearchHistory(term) },
+                            modifier = Modifier.size(26.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Quitar $term del historial",
+                                tint = Color(0xFF8F9DAA),
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(8.dp))
         }
 
         if (isSearchBarVisible) {

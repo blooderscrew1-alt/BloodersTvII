@@ -1,5 +1,7 @@
 package com.example.ui.components
 
+import android.view.LayoutInflater
+import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
@@ -40,15 +42,26 @@ fun VideoPlayerView(
     val errorMessage by playerManager.errorMessage.collectAsState()
     val isMp2Audio by playerManager.mp2Audio.collectAsState()
 
-    val playerView = remember {
-        PlayerView(context).apply {
+    val ambilightFix = context.getSharedPreferences("blooders_tv_prefs", 0)
+        .getBoolean("ambilight_fix", false)
+    val playerView = remember(ambilightFix, showNativeControls) {
+        val view = if (ambilightFix) {
+            LayoutInflater.from(context)
+                .inflate(com.example.R.layout.view_player_texture, null) as PlayerView
+        } else {
+            PlayerView(context)
+        }
+        view.apply {
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            this.useController = showNativeControls
+            useController = showNativeControls
             setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER) // handled in compose
             setResizeMode(resizeMode)
+            if (ambilightFix) {
+                setLayerType(View.LAYER_TYPE_NONE, null)
+            }
             player = playerManager.getPlayer()
         }
     }
