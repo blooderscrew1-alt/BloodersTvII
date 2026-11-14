@@ -236,6 +236,47 @@ fun FullscreenPlayerScreen(
         return true
     }
 
+    /**
+     * Media buttons of the remote. Android routes them through the active
+     * media session instead of the window, so the Compose key handlers never
+     * see them unless a session forwards them here.
+     */
+    fun handleMediaButton(keyCode: Int) {
+        when (keyCode) {
+            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> playerManager.togglePlayPause()
+            KeyEvent.KEYCODE_MEDIA_PLAY -> playerManager.play()
+            KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP ->
+                playerManager.pause()
+            KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                if (activeItem.type != ItemType.LIVE) seekBy(10_000L)
+            }
+            KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                if (activeItem.type != ItemType.LIVE) seekBy(-10_000L)
+            }
+            KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                if (!switchRelative(1) && activeItem.type != ItemType.LIVE) {
+                    seekBy(10_000L)
+                }
+            }
+            KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                if (!switchRelative(-1) && activeItem.type != ItemType.LIVE) {
+                    seekBy(-10_000L)
+                }
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        val session = com.example.player.PlayerMediaSession.create(context) { event ->
+            if (event.action == KeyEvent.ACTION_DOWN) handleMediaButton(event.keyCode)
+        }
+        session.isActive = true
+        onDispose {
+            session.isActive = false
+            session.release()
+        }
+    }
+
     // Continue with the next episode automatically when the current one ends.
     LaunchedEffect(playbackEnded, activeItem.id, episodeQueue) {
         if (playbackEnded && hasEpisodeQueue) {

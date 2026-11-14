@@ -42,9 +42,15 @@ class NativeHlsActivity : Activity() {
     private var shareDialog: AlertDialog? = null
     private var videoFitMode = VideoFitMode.AUTO
     private var videoAspectRatio = 0f
+    // Remote-control media buttons arrive through the active media session,
+    // not through dispatchKeyEvent, so this keeps the hardware keys working.
+    private var mediaSession: android.media.session.MediaSession? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        mediaSession = PlayerMediaSession.create(this) { event ->
+            dispatchKeyEvent(event)
+        }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         WindowInsetsControllerCompat(window, window.decorView).apply {
@@ -343,12 +349,20 @@ class NativeHlsActivity : Activity() {
             .show()
     }
 
+    override fun onStart() {
+        super.onStart()
+        mediaSession?.isActive = true
+    }
+
     override fun onStop() {
         super.onStop()
+        mediaSession?.isActive = false
         player?.pause()
     }
 
     override fun onDestroy() {
+        mediaSession?.release()
+        mediaSession = null
         player?.release()
         player = null
         super.onDestroy()

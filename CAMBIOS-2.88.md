@@ -1,6 +1,26 @@
-# BloodersTv II 2.88 – Listas IPTV con formato iframe
+# BloodersTv II 2.88 – Listas IPTV con formato iframe y botones multimedia
 
-## Qué cambia
+## Botones multimedia del control (nuevo)
+
+Android 5+ **no entrega** `KEYCODE_MEDIA_*` a la ventana de la app: los manda
+a la `MediaSession` activa. La app no registraba ninguna, así que play/pausa,
+avance, retroceso, anterior y siguiente se perdían aunque el D-pad funcionara.
+
+Ahora `PlayerMediaSession` (`com/example/player/PlayerMediaSession.kt`) registra
+una sesión y reenvía cada botón al manejador de teclas existente:
+
+| Reproductor | Sesión |
+|---|---|
+| `PlayerWebActivity` (Unlimplay, Vimeus, NSRPlay, embeds) | activa en `onStart`, liberada en `onDestroy` |
+| `NativeHlsActivity` (HLS nativo) | ídem |
+| `FullscreenPlayerScreen` (IPTV películas/series/canales) | `DisposableEffect` mientras el player está montado |
+
+Con eso funcionan: play/pausa, play, pausa, stop, avance/retroceso (10 s),
+anterior/siguiente (capítulo, canal, película o fuente), flechas izquierda y
+derecha para buscar con la barra oculta, OK para play/pausa y MENÚ para la
+barra superior de la app.
+
+## Qué cambia en las listas
 
 La app acepta listas M3U cuyas entradas son un embed HTML en vez de un stream
 directo, como esta:
@@ -63,6 +83,17 @@ canal o de episodio sin salir del reproductor web:
 
 Los demás botones del control (play/pausa, avance/retroceso, flechas, OK y
 MENÚ) siguen funcionando igual que en 2.87 porque el camino web es el mismo.
+
+### Canales caídos
+
+Antes, si el proveedor devolvía 404 o el embed no resolvía, el iframe quedaba
+en negro sin explicación. Ahora `PlayerWebActivity` detecta los fallos de red o
+HTTP del **frame del proveedor** (comparando el host con la URL del canal, para
+no reaccionar a los anuncios) y muestra el aviso con reintento:
+
+- 404/5xx: "El proveedor respondió 404. Ese canal ya no está publicado; prueba
+  con otro."
+- Fallo de red: "El canal no está disponible en el proveedor (fallo de red)…".
 
 ## Limitaciones
 

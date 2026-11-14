@@ -118,14 +118,21 @@ fun MainApp(
             playerManager.stop()
             // Only embeds can be chained inside the WebView engine; a native
             // neighbour would need ExoPlayer, which is not running here.
-            val embedQueue = episodeQueue.filter { it.item.embedPlaybackUrl != null }
-            val index = embedQueue.indexOfFirst { it.item.id == item.id }
+            val embedQueue = if (episodeQueue.isNotEmpty()) {
+                episodeQueue.map { it.item }
+            } else {
+                // Channels, movies or sources: walk the same category so the
+                // remote's next/previous still changes content.
+                val pool = repository.items.value.filter { it.type == item.type }
+                pool.filter { it.category == item.category }.ifEmpty { pool }
+            }.filter { it.embedPlaybackUrl != null }
+            val index = embedQueue.indexOfFirst { it.id == item.id }
             PlayerWebActivity.openEmbed(
                 context = context,
                 url = embedUrl,
                 title = item.name,
-                queueUrls = embedQueue.map { it.item.embedPlaybackUrl ?: "" },
-                queueTitles = embedQueue.map { it.title },
+                queueUrls = embedQueue.map { it.embedPlaybackUrl ?: "" },
+                queueTitles = embedQueue.map { it.name },
                 queueIndex = index
             )
             return
@@ -201,16 +208,7 @@ fun MainApp(
                         AppTab.TELEVISION -> TelevisionScreen(
                             repository = repository,
                             playerManager = playerManager,
-                            onEnterFullscreen = { item ->
-                                val embedUrl = item.embedPlaybackUrl
-                                if (embedUrl != null) {
-                                    playerManager.stop()
-                                    PlayerWebActivity.openEmbed(context, embedUrl, item.name)
-                                } else {
-                                    fullscreenQueue = emptyList()
-                                    fullscreenItem = item
-                                }
-                            },
+                            onEnterFullscreen = { item -> startPlayback(item) },
                             onNavigateToPlaylists = {
                                 currentTab = AppTab.PLAYLISTS
                             },

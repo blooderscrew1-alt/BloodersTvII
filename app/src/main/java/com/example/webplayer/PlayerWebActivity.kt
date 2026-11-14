@@ -351,6 +351,9 @@ class PlayerWebActivity : ComponentActivity() {
     private var blockGamblingAds: Boolean = true
     private var disableBuiltinAdblock: Boolean = false
     private var legacyWebView: Boolean = false
+    // Routes remote-control media buttons here; without it Android never sends
+    // KEYCODE_MEDIA_* to this activity.
+    private var mediaSession: android.media.session.MediaSession? = null
     private var episodeUrls: List<String> = emptyList()
     private var episodeTitles: List<String> = emptyList()
     private var episodeWatchKeys: List<String> = emptyList()
@@ -463,6 +466,12 @@ class PlayerWebActivity : ComponentActivity() {
         setupAutoNext()
         setupVideoFit()
         setupPlayerKeys()
+        // Media buttons (play/pause, next, previous...) are delivered through
+        // the active media session, not the window, so reuse the same key
+        // handler instead of duplicating the logic.
+        mediaSession = com.example.player.PlayerMediaSession.create(this) { event ->
+            dispatchKeyEvent(event)
+        }
 
         setContent {
             MyApplicationTheme {
@@ -692,6 +701,30 @@ class PlayerWebActivity : ComponentActivity() {
             finish()
         }
     }
+
+    /**
+     * True when [request] is the provider page inside the wrapper iframe, not
+     * one of the ads or trackers it pulls. Sub-resource failures of the embed
+     * host itself are the only ones worth telling the user about; ad frames
+     * fail constantly on these hosts by design.
+     */
+    private fun isEmbedFrameRequest(request: WebResourceRequest?): Boolean {
+        if (!useIframe || request == null || request.isForMainFrame) return false
+        val targetHost = runCatching { android.net.Uri.parse(startUrl).host }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: return false
+        val failedHost = runCatching { request.url.host }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: return false
+        return failedHost.equals(targetHost, ignoreCase = true)
+    }
+
+    /**
+     * Titles a WebView reports for the wrapper documents and for pages that
+     * only expose their URL are not useful as the player header.
+     */
+    private fun isUsablePageTitle(title: String?): Boolean =
+        !title.isNullOrBlank() &&
+            !title.startsWith("http", ignoreCase = true) &&
+            !title.startsWith("about:", ignoreCase = true)
 
     private fun findTmdbId(imdbId: String?): Long? {
         val key = BuildConfig.UNLIMPLAY_TMDB_API_KEY
@@ -1356,8 +1389,8 @@ class PlayerWebActivity : ComponentActivity() {
                     }
                 }
                 val title = view?.title
-                if (!title.isNullOrBlank() && !title.startsWith("http")) {
-                    pageTitle = title
+                if (isUsablePageTitle(title)) {
+                    pageTitle = title!!
                 }
             }
 
@@ -1371,6 +1404,15 @@ class PlayerWebActivity : ComponentActivity() {
                     isLoading = false
                     errorMessage = "No se pudo abrir el reproductor. Revisa tu conexión e inténtalo de nuevo."
                     fallbackVimeusEmbedIfNeeded()
+                } else if (isEmbedFrameRequest(request)) {
+                    // The wrapper page loaded fine, but the provider's page
+                    // inside it did not. Without this the user would only see a
+                    // black screen and not know the channel is offline.
+                    isLoading = false
+                    loadProgress = 100
+                    errorMessage =
+                        "El canal no está disponible en el proveedor (fallo de red). Prueba con otro canal o reintenta."
+                    fallbackVimeusEmbedIfNeeded()
                 }
             }
 
@@ -1380,9 +1422,14 @@ class PlayerWebActivity : ComponentActivity() {
                 errorResponse: WebResourceResponse?
             ) {
                 super.onReceivedHttpError(view, request, errorResponse)
-                if (request?.isForMainFrame == true &&
-                    (errorResponse?.statusCode ?: 0) >= 400
-                ) {
+                val status = errorResponse?.statusCode ?: 0
+                if (request?.isForMainFrame == true && status >= 400) {
+                    fallbackVimeusEmbedIfNeeded()
+                } else if (isEmbedFrameRequest(request) && status >= 400) {
+                    isLoading = false
+                    loadProgress = 100
+                    errorMessage =
+                        "El proveedor respondió $status. Ese canal ya no está publicado; prueba con otro."
                     fallbackVimeusEmbedIfNeeded()
                 }
             }
@@ -1397,7 +1444,9 @@ class PlayerWebActivity : ComponentActivity() {
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
                 super.onReceivedTitle(view, title)
-                if (!title.isNullOrBlank() && !title.startsWith("http")) pageTitle = title
+                // The wrapper document has no title of its own and reports
+                // "about:blank"; never show that instead of the channel name.
+                if (isUsablePageTitle(title)) pageTitle = title!!
             }
 
             override fun onShowCustomView(view: View?, callback: WebChromeClient.CustomViewCallback?) {
@@ -1589,6 +1638,7 @@ class PlayerWebActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        mediaSession?.isActive = false
         // onStop is not called while in Picture-in-Picture, so video audio keeps
         // playing there. Anywhere else we release WebView timers to save battery.
         val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode
@@ -1600,6 +1650,7 @@ class PlayerWebActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
+        mediaSession?.isActive = true
         if (::webView.isInitialized) {
             webView.onResume()
             webView.resumeTimers()
@@ -1608,6 +1659,8 @@ class PlayerWebActivity : ComponentActivity() {
 
     override fun onDestroy() {
         try {
+            mediaSession?.release()
+            mediaSession = null
             removeCustomFitButton()
             customView?.let { view -> (view.parent as? ViewGroup)?.removeView(view) }
             customView = null
