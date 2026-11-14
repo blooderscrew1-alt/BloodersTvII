@@ -88,12 +88,16 @@ MENÚ) siguen funcionando igual que en 2.87 porque el camino web es el mismo.
 
 Antes, si el proveedor devolvía 404 o el embed no resolvía, el iframe quedaba
 en negro sin explicación. Ahora `PlayerWebActivity` detecta los fallos de red o
-HTTP del **frame del proveedor** (comparando el host con la URL del canal, para
-no reaccionar a los anuncios) y muestra el aviso con reintento:
+HTTP **de la URL exacta del canal** (no de sus anuncios ni miniaturas, que
+devuelven 404 a menudo aunque el canal se vea) y muestra el aviso con reintento:
 
 - 404/5xx: "El proveedor respondió 404. Ese canal ya no está publicado; prueba
   con otro."
 - Fallo de red: "El canal no está disponible en el proveedor (fallo de red)…".
+
+Si la página del proveedor carga y sólo fallan recursos secundarios, el
+reproductor se muestra normal (comprobado con Unlimplay: barra LATINO,
+servidores, expandir y PiP visibles).
 
 ## Limitaciones
 

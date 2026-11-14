@@ -703,18 +703,16 @@ class PlayerWebActivity : ComponentActivity() {
     }
 
     /**
-     * True when [request] is the provider page inside the wrapper iframe, not
-     * one of the ads or trackers it pulls. Sub-resource failures of the embed
-     * host itself are the only ones worth telling the user about; ad frames
-     * fail constantly on these hosts by design.
+     * True when the failed request is the provider page itself, not one of the
+     * ads, trackers or thumbnails it pulls. Only the embed document failing is
+     * worth telling the user about; subresources return 404/403 constantly on
+     * these hosts even when the channel plays fine.
      */
     private fun isEmbedFrameRequest(request: WebResourceRequest?): Boolean {
         if (!useIframe || request == null || request.isForMainFrame) return false
-        val targetHost = runCatching { android.net.Uri.parse(startUrl).host }
-            .getOrNull()?.takeIf { it.isNotBlank() } ?: return false
-        val failedHost = runCatching { request.url.host }
-            .getOrNull()?.takeIf { it.isNotBlank() } ?: return false
-        return failedHost.equals(targetHost, ignoreCase = true)
+        val target = startUrl.substringBefore('#').trimEnd('/')
+        val failed = request.url.toString().substringBefore('#').trimEnd('/')
+        return failed.equals(target, ignoreCase = true)
     }
 
     /**

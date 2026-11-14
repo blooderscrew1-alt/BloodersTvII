@@ -237,6 +237,16 @@ class NativeHlsActivity : Activity() {
         if (shareDialog?.isShowing == true) {
             return super.dispatchKeyEvent(event)
         }
+        // Media buttons arrive through PlayerMediaSession; log them so a
+        // missing remote mapping is diagnosable from logcat alone.
+        if (event.keyCode in KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE..KeyEvent.KEYCODE_MEDIA_FAST_FORWARD ||
+            event.keyCode == KeyEvent.KEYCODE_MEDIA_PLAY
+        ) {
+            android.util.Log.d(
+                "NativeHlsPlayer",
+                "media key ${event.keyCode} action ${event.action}"
+            )
+        }
         if (event.keyCode == KeyEvent.KEYCODE_BACK) {
             if (event.action == KeyEvent.ACTION_DOWN) {
                 val now = SystemClock.elapsedRealtime()
