@@ -25,8 +25,38 @@ data class PlaylistItem(
     val durationMs: Long = 0L,
     val sourceId: String = "default",
     val isHidden: Boolean = false,
-    val originalCategory: String? = null
-)
+    val originalCategory: String? = null,
+    /**
+     * True when the playlist entry was an HTML `<iframe src="...">` embed
+     * instead of a direct stream. These must be opened by [PlayerWebActivity]
+     * in iframe mode, never by ExoPlayer.
+     */
+    val isEmbed: Boolean = false
+) {
+    /**
+     * URL that has to be opened in the web player, or null for native streams.
+     * Old playlists persisted the raw `<iframe ...>` tag as streamUrl, so the
+     * src is also extracted here to keep them playable after the update.
+     */
+    val embedPlaybackUrl: String?
+        get() {
+            val raw = streamUrl.trim()
+            if (isEmbed) return raw.takeIf { it.isNotBlank() }
+            if (!raw.contains("<iframe", ignoreCase = true)) return null
+            return IFRAME_SRC_REGEX.find(raw)
+                ?.groupValues?.getOrNull(1)
+                ?.replace("&amp;", "&")
+                ?.trim()
+                ?.takeIf { it.isNotBlank() }
+        }
+
+    private companion object {
+        val IFRAME_SRC_REGEX = Regex(
+            """\bsrc\s*=\s*["']([^"']+)["']""",
+            RegexOption.IGNORE_CASE
+        )
+    }
+}
 
 enum class SourceType {
     M3U_URL,

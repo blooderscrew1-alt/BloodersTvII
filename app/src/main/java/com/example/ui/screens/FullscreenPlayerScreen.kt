@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.os.SystemClock
+import android.util.Log
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -69,9 +70,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -91,8 +94,11 @@ import com.example.data.repository.IptvRepository
 import com.example.ui.components.VideoFitDialog
 import com.example.ui.components.VideoPlayerView
 import com.example.ui.components.VideoShareDialog
+import com.example.webplayer.PlayerWebActivity
 import kotlinx.coroutines.delay
 import kotlin.math.abs
+
+private const val IPTV_TAG = "BloodersIptvKeys"
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -125,9 +131,11 @@ fun FullscreenPlayerScreen(
     var openedVlcFor by remember { mutableStateOf<String?>(null) }
     var showShareDialog by remember { mutableStateOf(false) }
     var exitHintVisible by remember { mutableStateOf(false) }
+    var barFocused by remember { mutableStateOf(false) }
     var lastBackPressAt by remember { mutableStateOf(0L) }
     val channelListFocusRequester = remember { FocusRequester() }
     val drawerFocusRequester = remember { FocusRequester() }
+    val rootFocusRequester = remember { FocusRequester() }
 
     val screenAspectRatio = if (configuration.screenHeightDp > 0) {
         configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat()
@@ -154,6 +162,34 @@ fun FullscreenPlayerScreen(
     }
 
     fun switchTo(item: PlaylistItem) {
+        // Embed entries are web pages, not HLS streams. Leaving the native
+        // fullscreen player and opening the WebView engine avoids ExoPlayer
+        // trying to parse the embed URL.
+        val embedUrl = item.embedPlaybackUrl
+        if (embedUrl != null) {
+            playerManager.stop()
+            onClose()
+            // Chain adjacent embeds so the media keys keep zapping channels
+            // or series episodes inside the WebView engine.
+            val embedQueue = if (hasEpisodeQueue) {
+                episodeQueue.map { it.item }
+            } else {
+                allItems.filter {
+                    it.type == item.type &&
+                        it.category == item.category &&
+                        it.embedPlaybackUrl != null
+                }
+            }.filter { it.embedPlaybackUrl != null }
+            PlayerWebActivity.openEmbed(
+                context = context,
+                url = embedUrl,
+                title = item.name,
+                queueUrls = embedQueue.map { it.embedPlaybackUrl ?: "" },
+                queueTitles = embedQueue.map { it.name },
+                queueIndex = embedQueue.indexOfFirst { it.id == item.id }
+            )
+            return
+        }
         val resumePosition = if (item.type != ItemType.LIVE) {
             repository.history.value.firstOrNull { it.itemId == item.id }?.positionMs ?: 0L
         } else {
@@ -174,6 +210,30 @@ fun FullscreenPlayerScreen(
             allItems.filter { it.type == activeItem.type && it.category == activeItem.category }
                 .ifEmpty { allItems.filter { it.type == activeItem.type } }
         }
+    }
+
+    fun seekBy(deltaMs: Long) {
+        if (deltaMs < 0L) {
+            playerManager.seekTo(maxOf(0L, currentPos + deltaMs))
+        } else {
+            val max = if (duration > 0L) duration else currentPos + deltaMs
+            playerManager.seekTo(minOf(max, currentPos + deltaMs))
+        }
+    }
+
+    /** Next/previous episode, channel or movie in the current list. */
+    fun switchRelative(delta: Int): Boolean {
+        val items = if (hasEpisodeQueue) {
+            episodeQueue.map { it.item }
+        } else {
+            channelList
+        }
+        val idx = items.indexOfFirst { it.id == activeItem.id }
+        if (idx < 0) return false
+        val target = idx + delta
+        if (target !in items.indices) return false
+        switchTo(items[target])
+        return true
     }
 
     // Continue with the next episode automatically when the current one ends.
@@ -200,9 +260,9 @@ fun FullscreenPlayerScreen(
     }
 
     // Auto hide controls after 4 seconds, but keep them while the channel
-    // drawer is open.
-    LaunchedEffect(showControls, showChannelDrawer) {
-        if (showControls && !showChannelDrawer) {
+    // drawer is open or the bar owns the D-pad focus.
+    LaunchedEffect(showControls, showChannelDrawer, barFocused) {
+        if (showControls && !showChannelDrawer && !barFocused) {
             delay(4500)
             showControls = false
         }
@@ -221,6 +281,20 @@ fun FullscreenPlayerScreen(
         if (showChannelDrawer) {
             delay(100)
             runCatching { drawerFocusRequester.requestFocus() }
+        }
+    }
+
+    // With the bar hidden there is no button holding the D-pad focus, so the
+    // player itself must take it: otherwise media/seek keys never reach
+    // onKeyEvent and the remote seems dead. Re-assert it because some boxes
+    // drop focus after the bar's exit animation.
+    LaunchedEffect(showControls, showChannelDrawer) {
+        if (!showControls && !showChannelDrawer) {
+            while (true) {
+                val focused = runCatching { rootFocusRequester.requestFocus() }.isSuccess
+                if (!focused) Log.d(IPTV_TAG, "root focus request failed")
+                delay(300)
+            }
         }
     }
 
@@ -260,22 +334,170 @@ fun FullscreenPlayerScreen(
         }
     }
 
+    // Keys that the player owns while the control bar is hidden. They are
+    // handled in the preview phase so a leftover focused child cannot swallow
+    // them (or activate a button) after the bar animates out.
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(Color.Black)
+            .focusRequester(rootFocusRequester)
+            .focusable()
             .pointerInput(showControls) {
                 detectTapGestures { showControls = !showControls }
             }
+            .onPreviewKeyEvent { keyEvent ->
+                val native = keyEvent.nativeKeyEvent
+                if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                Log.d(
+                    IPTV_TAG,
+                    "preview key=${native.keyCode} controls=$showControls " +
+                        "drawer=$showChannelDrawer focused=$barFocused"
+                )
+                if (showControls || showChannelDrawer) return@onPreviewKeyEvent false
+                val firstPress = native.repeatCount == 0
+                when (native.keyCode) {
+                    KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_TV_CONTENTS_MENU -> {
+                        if (firstPress) showControls = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        if (firstPress) playerManager.togglePlayPause()
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        if (firstPress) playerManager.play()
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
+                        if (firstPress) playerManager.pause()
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        if (activeItem.type != ItemType.LIVE) seekBy(10_000L)
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        if (activeItem.type != ItemType.LIVE) seekBy(-10_000L)
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                        if (!switchRelative(1) && activeItem.type != ItemType.LIVE) {
+                            seekBy(10_000L)
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                        if (!switchRelative(-1) && activeItem.type != ItemType.LIVE) {
+                            seekBy(-10_000L)
+                        }
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (activeItem.type != ItemType.LIVE) {
+                            seekBy(-10_000L)
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (activeItem.type != ItemType.LIVE) {
+                            seekBy(10_000L)
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        if (firstPress) playerManager.togglePlayPause()
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        switchRelative(-1)
+                        showControls = true
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        switchRelative(1)
+                        showControls = true
+                        true
+                    }
+                    else -> false
+                }
+            }
             .onKeyEvent { keyEvent ->
                 if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
+                    val firstPress = keyEvent.nativeKeyEvent.repeatCount == 0
                     when (keyEvent.nativeKeyEvent.keyCode) {
+                        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_TV_CONTENTS_MENU -> {
+                            if (firstPress) {
+                                if (showChannelDrawer) {
+                                    showChannelDrawer = false
+                                    showControls = true
+                                } else {
+                                    showControls = !showControls
+                                }
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                            if (firstPress) playerManager.togglePlayPause()
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                            if (firstPress) playerManager.play()
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
+                            if (firstPress) playerManager.pause()
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                            if (activeItem.type != ItemType.LIVE) seekBy(10_000L)
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                            if (activeItem.type != ItemType.LIVE) seekBy(-10_000L)
+                            true
+                        }
+                        // Next/Previous: next episode of the series, or the
+                        // next channel/movie of the current IPTV list.
+                        KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                            if (!switchRelative(1) && activeItem.type != ItemType.LIVE) {
+                                seekBy(10_000L)
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                            if (!switchRelative(-1) && activeItem.type != ItemType.LIVE) {
+                                seekBy(-10_000L)
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            if (!showControls && !showChannelDrawer &&
+                                activeItem.type != ItemType.LIVE
+                            ) {
+                                seekBy(-10_000L)
+                                true
+                            } else {
+                                false
+                            }
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            if (!showControls && !showChannelDrawer &&
+                                activeItem.type != ItemType.LIVE
+                            ) {
+                                seekBy(10_000L)
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                            // With the menu open, let the focused button handle
-                            // OK. Consuming it here used to close the menu as
-                            // soon as it appeared.
-                            if (!showControls) {
-                                showControls = true
+                            // OK is play/pause while the bar is hidden, like the
+                            // remote's own media key. With the bar open the
+                            // focused button handles OK, so the menu stays
+                            // navigable. MENU still opens the bar.
+                            if (!showControls && !showChannelDrawer) {
+                                if (firstPress) playerManager.togglePlayPause()
                                 true
                             } else {
                                 false
@@ -286,15 +508,7 @@ fun FullscreenPlayerScreen(
                                 // Let D-pad navigation reach the menu buttons.
                                 false
                             } else {
-                                val navItems = if (hasEpisodeQueue) {
-                                    episodeQueue.map { it.item }
-                                } else {
-                                    channelList
-                                }
-                                val idx = navItems.indexOfFirst { it.id == activeItem.id }
-                                if (idx != -1 && idx > 0) {
-                                    switchTo(navItems[idx - 1])
-                                }
+                                switchRelative(-1)
                                 showControls = true
                                 true
                             }
@@ -303,22 +517,10 @@ fun FullscreenPlayerScreen(
                             if (showControls || showChannelDrawer) {
                                 false
                             } else {
-                                val navItems = if (hasEpisodeQueue) {
-                                    episodeQueue.map { it.item }
-                                } else {
-                                    channelList
-                                }
-                                val idx = navItems.indexOfFirst { it.id == activeItem.id }
-                                if (idx != -1 && idx < navItems.size - 1) {
-                                    switchTo(navItems[idx + 1])
-                                }
+                                switchRelative(1)
                                 showControls = true
                                 true
                             }
-                        }
-                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                            playerManager.togglePlayPause()
-                            true
                         }
                         else -> false
                     }
@@ -358,6 +560,7 @@ fun FullscreenPlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .onFocusChanged { barFocused = it.hasFocus }
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(

@@ -70,6 +70,7 @@ fun UnlimplaySettingsContent(
     var isTesting by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
+    var playerMode by remember { mutableStateOf(store.playerMode()) }
 
     val colors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = primaryColor,
@@ -240,6 +241,7 @@ fun UnlimplaySettingsContent(
                             store.reset()
                             apiKey = store.apiKey()
                             baseUrl = store.baseUrl()
+                            playerMode = store.playerMode()
                             UnlimplayCatalogCache.invalidate()
                             feedback = "Unlimplay restaurado a los valores incluidos en la app."
                             feedbackIsError = false
@@ -247,6 +249,49 @@ fun UnlimplaySettingsContent(
                     ) {
                         Text("Restaurar valores por defecto", color = Color(0xFFFF8A96), fontSize = 10.sp)
                     }
+                }
+            }
+        }
+
+        item {
+            SettingsCard(
+                title = "Reproductor de Unlimplay",
+                subtitle = "La barra de Unlimplay (idioma, servidores, expandir, PiP) solo existe dentro de su embed web.",
+                icon = Icons.Default.PlayArrow,
+                primaryColor = primaryColor
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        UnlimplayPlayerModeButton(
+                            label = "Embed Unlimplay",
+                            selected = playerMode == UnlimplayConfigStore.PLAYER_MODE_EMBED,
+                            primaryColor = primaryColor,
+                            onClick = {
+                                store.savePlayerMode(UnlimplayConfigStore.PLAYER_MODE_EMBED)
+                                playerMode = store.playerMode()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        UnlimplayPlayerModeButton(
+                            label = "Reproductor nativo",
+                            selected = playerMode == UnlimplayConfigStore.PLAYER_MODE_NATIVE,
+                            primaryColor = primaryColor,
+                            onClick = {
+                                store.savePlayerMode(UnlimplayConfigStore.PLAYER_MODE_NATIVE)
+                                playerMode = store.playerMode()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        text = if (playerMode == UnlimplayConfigStore.PLAYER_MODE_EMBED) {
+                            "Activo: se carga el embed completo, con idioma, servidores, expandir y PiP de Unlimplay. El cambio se aplica al abrir el próximo título."
+                        } else {
+                            "Activo: la app lee la lista HLS del embed y la reproduce con ExoPlayer. Más rápido y con control remoto, pero sin la barra de Unlimplay. El cambio se aplica al abrir el próximo título."
+                        },
+                        color = Color(0xFF8F9DAA),
+                        fontSize = 10.sp
+                    )
                 }
             }
         }
@@ -265,6 +310,37 @@ fun UnlimplaySettingsContent(
                     Text("• Reproducción directa a pantalla completa; la app no guarda enlaces.", color = Color(0xFFAFC0CE), fontSize = 11.sp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun UnlimplayPlayerModeButton(
+    label: String,
+    selected: Boolean,
+    primaryColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (selected) {
+        Button(
+            onClick = {},
+            colors = ButtonDefaults.buttonColors(
+                containerColor = primaryColor,
+                contentColor = Color.Black
+            ),
+            shape = RoundedCornerShape(8.dp),
+            modifier = modifier
+        ) {
+            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            shape = RoundedCornerShape(8.dp),
+            modifier = modifier
+        ) {
+            Text(label, color = primaryColor, fontSize = 11.sp)
         }
     }
 }

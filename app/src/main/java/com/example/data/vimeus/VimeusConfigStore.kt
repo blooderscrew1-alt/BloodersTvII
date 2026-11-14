@@ -28,6 +28,27 @@ class VimeusConfigStore(context: Context) {
 
     fun baseUrl(): String = normalizeBaseUrl(storedBaseUrl() ?: BuildConfig.VIMEUS_BASE_URL)
 
+    /**
+     * How a Vimeus /e/ page is played.
+     *
+     * [PLAYER_MODE_NATIVE] resolves the HLS list inside the embed HTML and
+     * hands it to ExoPlayer: fast and D-pad friendly, but the provider's own
+     * bar (idioma, servidores, expandir, PiP) never exists.
+     *
+     * [PLAYER_MODE_EMBED] keeps the embed inside the WebView iframe wrapper,
+     * so the Vimeus player and all of its controls stay on screen. This is
+     * the default, matching Unlimplay.
+     */
+    fun playerMode(): String {
+        val stored = prefs.getString(KEY_PLAYER_MODE, null)
+        return if (stored == PLAYER_MODE_NATIVE) PLAYER_MODE_NATIVE else PLAYER_MODE_EMBED
+    }
+
+    fun savePlayerMode(mode: String) {
+        val clean = if (mode == PLAYER_MODE_NATIVE) PLAYER_MODE_NATIVE else PLAYER_MODE_EMBED
+        prefs.edit().putString(KEY_PLAYER_MODE, clean).apply()
+    }
+
     fun save(apiKey: String?, viewKey: String?, baseUrl: String?) {
         val cleanKey = apiKey?.trim().orEmpty()
         val cleanView = viewKey?.trim().orEmpty()
@@ -58,6 +79,10 @@ class VimeusConfigStore(context: Context) {
         private const val KEY_API_KEY = "api_key"
         private const val KEY_VIEW_KEY = "view_key"
         private const val KEY_BASE_URL = "base_url"
+        private const val KEY_PLAYER_MODE = "vimeus_player_mode"
+
+        const val PLAYER_MODE_NATIVE = "native"
+        const val PLAYER_MODE_EMBED = "embed"
 
         fun normalizeBaseUrl(url: String): String = url.trim().trimEnd('/')
     }

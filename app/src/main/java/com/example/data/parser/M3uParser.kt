@@ -21,6 +21,11 @@ object M3uParser {
         """(?:\bs\d{1,2}\s*[-_. ]?\s*e\d{1,3}\b|\b\d{1,2}x\d{1,3}\b|\b(?:temporada|cap[ií]tulo|episodio)\s*\d+)""",
         RegexOption.IGNORE_CASE
     )
+    // Some IPTV lists publish HTML embeds instead of a stream URL:
+    //   #EXTINF:-1,Channel
+    //   <iframe src="https://embed.example/embed/x.php" ...></iframe>
+    private val IFRAME_TAG_REGEX = Regex("""<iframe\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val IFRAME_SRC_REGEX = Regex("""\bsrc\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
 
     private const val DEFAULT_MAX_CHANNELS = 120_000
 
@@ -44,6 +49,18 @@ object M3uParser {
     fun extractGroupTitle(line: String): String {
         val value = extractRegexValue(GROUP_TITLE_REGEX, line)
         return value?.ifBlank { "General" } ?: "General"
+    }
+
+    /** Extracts the `src` of an HTML `<iframe>` entry, or null for a plain URL. */
+    fun extractIframeSrc(value: String): String? {
+        val trimmed = value.trim()
+        if (!trimmed.contains("<iframe", ignoreCase = true)) return null
+        val tag = IFRAME_TAG_REGEX.find(trimmed)?.value ?: return null
+        return IFRAME_SRC_REGEX.find(tag)
+            ?.groupValues?.getOrNull(1)
+            ?.replace("&amp;", "&")
+            ?.trim()
+            ?.takeIf { it.isNotBlank() }
     }
 
     fun extractCategories(content: String): List<CategoryInfo> {
@@ -133,7 +150,9 @@ object M3uParser {
                 if (line.startsWith("#EXTINF:", ignoreCase = true)) {
                     pendingExtInf = line
                 } else if (!line.startsWith("#") && pendingExtInf != null) {
-                    val streamUrl = line
+                    val iframeSrc = extractIframeSrc(line)
+                    val isEmbed = iframeSrc != null
+                    val streamUrl = iframeSrc ?: line
                     val extInf = pendingExtInf
 
                     val category = extractGroupTitle(extInf)
@@ -168,7 +187,8 @@ object M3uParser {
                                 tvgId = tvgId,
                                 isFavorite = false,
                                 isLocked = isLocked,
-                                sourceId = sourceId
+                                sourceId = sourceId,
+                                isEmbed = isEmbed
                             )
                         )
 

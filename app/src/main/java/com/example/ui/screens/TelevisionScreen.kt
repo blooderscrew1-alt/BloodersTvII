@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Button
@@ -56,6 +57,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -68,6 +70,7 @@ import com.example.data.player.SmartPlayerManager
 import com.example.data.repository.IptvRepository
 import com.example.ui.components.ParentalPinDialog
 import com.example.ui.components.VideoPlayerView
+import com.example.webplayer.PlayerWebActivity
 
 @Composable
 fun TelevisionScreen(
@@ -187,6 +190,31 @@ fun TelevisionScreen(
     var showPinDialogForCategory by remember { mutableStateOf<String?>(null) }
     var unlockedCategories by remember { mutableStateOf(setOf<String>()) }
     var restoredLastChannel by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+
+    // HTML iframe entries (M3U embeds) have no HLS stream for ExoPlayer, so
+    // they are opened by the WebView player in embed mode.
+    fun playChannel(item: PlaylistItem) {
+        val embedUrl = item.embedPlaybackUrl
+        if (embedUrl != null) {
+            playerManager.stop()
+            // Next/previous inside the web player walks the embed channels of
+            // this category, so the remote can zap without leaving the player.
+            val embedQueue = liveItems.filter {
+                it.category == item.category && it.embedPlaybackUrl != null
+            }
+            PlayerWebActivity.openEmbed(
+                context = context,
+                url = embedUrl,
+                title = item.name,
+                queueUrls = embedQueue.map { it.embedPlaybackUrl ?: "" },
+                queueTitles = embedQueue.map { it.name },
+                queueIndex = embedQueue.indexOfFirst { it.id == item.id }
+            )
+        } else {
+            playerManager.playStream(item.streamUrl)
+        }
+    }
 
     // Filter channels for selected category
     val currentChannels = remember(liveItems, selectedCategory, favorites) {
@@ -207,7 +235,12 @@ fun TelevisionScreen(
             selectedChannel = saved
             categories.firstOrNull { it.equals(saved.category, ignoreCase = true) }
                 ?.let { selectedCategory = it }
-            playerManager.playStream(saved.streamUrl)
+            // Do not auto-open a web embed on app start; just preselect it.
+            if (saved.embedPlaybackUrl == null) {
+                playerManager.playStream(saved.streamUrl)
+            } else {
+                playerManager.stop()
+            }
         }
         restoredLastChannel = true
     }
@@ -219,7 +252,13 @@ fun TelevisionScreen(
             val first = currentChannels.firstOrNull()
             if (first != null) {
                 selectedChannel = first
-                playerManager.playStream(first.streamUrl)
+                // Preselect only: an embed would otherwise launch the WebView
+                // player the moment the TV tab opens.
+                if (first.embedPlaybackUrl == null) {
+                    playerManager.playStream(first.streamUrl)
+                } else {
+                    playerManager.stop()
+                }
                 repository.rememberTvChannel(first, selectedCategory)
             }
         }
@@ -272,7 +311,16 @@ fun TelevisionScreen(
                         .background(Color.Black)
                         .clickable { selectedChannel?.let { onEnterFullscreen(it) } }
                 ) {
-                    VideoPlayerView(playerManager = playerManager, modifier = Modifier.fillMaxSize())
+                    val previewChannel = selectedChannel
+                    if (previewChannel != null && previewChannel.embedPlaybackUrl != null) {
+                        EmbedPreview(
+                            name = previewChannel.name,
+                            primaryColor = primaryColor,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        VideoPlayerView(playerManager = playerManager, modifier = Modifier.fillMaxSize())
+                    }
 
                     // Live indicator
                     Box(
@@ -365,7 +413,7 @@ fun TelevisionScreen(
                             primaryColor = primaryColor,
                             onClick = {
                                 selectedChannel = channel
-                                playerManager.playStream(channel.streamUrl)
+                                playChannel(channel)
                                 repository.rememberTvChannel(channel, selectedCategory)
                             }
                         )
@@ -439,7 +487,7 @@ fun TelevisionScreen(
                                         primaryColor = primaryColor,
                                         onClick = {
                                             selectedChannel = channel
-                                            playerManager.playStream(channel.streamUrl)
+                                            playChannel(channel)
                                             repository.rememberTvChannel(channel, selectedCategory)
                                         }
                                     )
@@ -463,7 +511,16 @@ fun TelevisionScreen(
                                 .border(1.5.dp, Color(0xFF1F2E3D), RoundedCornerShape(12.dp))
                                 .clickable { selectedChannel?.let { onEnterFullscreen(it) } }
                         ) {
-                            VideoPlayerView(playerManager = playerManager, modifier = Modifier.fillMaxSize())
+                            val previewChannel = selectedChannel
+                            if (previewChannel != null && previewChannel.embedPlaybackUrl != null) {
+                                EmbedPreview(
+                                    name = previewChannel.name,
+                                    primaryColor = primaryColor,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                VideoPlayerView(playerManager = playerManager, modifier = Modifier.fillMaxSize())
+                            }
 
                             Box(
                                 modifier = Modifier
@@ -539,6 +596,52 @@ fun TelevisionScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun EmbedPreview(
+    name: String,
+    primaryColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier.background(Color(0xFF0B1117)),
+        contentAlignment = Alignment.Center
+    ) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+            Box(
+                modifier = Modifier
+                    .size(56.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xFF141F2A)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Language,
+                    contentDescription = null,
+                    tint = primaryColor,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            Text(
+                text = "Reproductor Web",
+                color = Color.White,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(
+                text = "Presiona para abrir $name",
+                color = Color(0xFF8F9DAA),
+                fontSize = 11.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 16.dp)
+            )
         }
     }
 }

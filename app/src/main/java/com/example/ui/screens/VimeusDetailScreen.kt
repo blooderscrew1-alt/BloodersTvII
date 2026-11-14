@@ -143,6 +143,13 @@ fun VimeusDetailScreen(
             putExtra(PlayerWebActivity.EXTRA_URL, repository.embedUrl(media, season, episode))
             putExtra(PlayerWebActivity.EXTRA_TITLE, label)
             putExtra(PlayerWebActivity.EXTRA_REFERER, "https://vimeus.net/")
+            putExtra(PlayerWebActivity.EXTRA_USE_IFRAME, true)
+            // Vimeus uses the same embed player stack as FacilitoPlay: it
+            // probes window.open and the cosmetic blockers, and shows
+            // "Disable ADBlock plugin and allow pop-ups" instead of the video
+            // when it detects them. Its own controls are what the user wants,
+            // so the built-in shields are skipped for this provider only.
+            putExtra(PlayerWebActivity.EXTRA_DISABLE_BUILTIN_ADBLOCK, true)
             if (queueUrls.isNotEmpty() && currentIndex >= 0) {
                 putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_URLS, queueUrls)
                 putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_TITLES, queueTitles)
@@ -436,7 +443,7 @@ fun VimeusDetailScreen(
             if (media.type == VimeusType.MOVIE) {
                 item {
                     Text(
-                        text = "El reproductor de Vimeus se abre dentro de esta app con el bloqueo de anuncios y las extensiones activas.",
+                        text = "El reproductor de Vimeus se abre dentro de esta app con sus propios controles (idioma, servidores y pantalla completa).",
                         color = Color(0xFF66757F),
                         fontSize = 9.sp
                     )

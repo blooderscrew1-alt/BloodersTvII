@@ -285,6 +285,14 @@ class SmartPlayerManager(private val context: Context) {
         }
     }
 
+    fun play() {
+        exoPlayer?.play()
+    }
+
+    fun pause() {
+        exoPlayer?.pause()
+    }
+
     fun seekTo(positionMs: Long) {
         exoPlayer?.seekTo(positionMs)
     }

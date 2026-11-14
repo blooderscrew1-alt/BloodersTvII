@@ -72,6 +72,7 @@ fun VimeusSettingsContent(
     var isTesting by remember { mutableStateOf(false) }
     var feedback by remember { mutableStateOf<String?>(null) }
     var feedbackIsError by remember { mutableStateOf(false) }
+    var playerMode by remember { mutableStateOf(store.playerMode()) }
 
     val colors = OutlinedTextFieldDefaults.colors(
         focusedBorderColor = primaryColor,
@@ -268,6 +269,7 @@ fun VimeusSettingsContent(
                             apiKey = store.apiKey()
                             viewKey = store.viewKey()
                             baseUrl = store.baseUrl()
+                            playerMode = store.playerMode()
                             VimeusCatalogCache.invalidate()
                             feedback = "Vimeus restaurado a los valores incluidos en la app."
                             feedbackIsError = false
@@ -275,6 +277,49 @@ fun VimeusSettingsContent(
                     ) {
                         Text("Restaurar valores por defecto", color = Color(0xFFFF8A96), fontSize = 10.sp)
                     }
+                }
+            }
+        }
+
+        item {
+            SettingsCard(
+                title = "Reproductor de Vimeus",
+                subtitle = "La barra de Vimeus (idioma, servidores, expandir, PiP) solo existe dentro de su embed web.",
+                icon = Icons.Default.PlayArrow,
+                primaryColor = primaryColor
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        VimeusPlayerModeButton(
+                            label = "Embed Vimeus",
+                            selected = playerMode == VimeusConfigStore.PLAYER_MODE_EMBED,
+                            primaryColor = primaryColor,
+                            onClick = {
+                                store.savePlayerMode(VimeusConfigStore.PLAYER_MODE_EMBED)
+                                playerMode = store.playerMode()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        VimeusPlayerModeButton(
+                            label = "Reproductor nativo",
+                            selected = playerMode == VimeusConfigStore.PLAYER_MODE_NATIVE,
+                            primaryColor = primaryColor,
+                            onClick = {
+                                store.savePlayerMode(VimeusConfigStore.PLAYER_MODE_NATIVE)
+                                playerMode = store.playerMode()
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Text(
+                        text = if (playerMode == VimeusConfigStore.PLAYER_MODE_EMBED) {
+                            "Activo: se carga el embed completo, con idioma, servidores, expandir y PiP de Vimeus. El cambio se aplica al abrir el próximo título."
+                        } else {
+                            "Activo: la app lee la lista HLS del embed y la reproduce con ExoPlayer. Más rápido y con control remoto, pero sin la barra de Vimeus. El cambio se aplica al abrir el próximo título."
+                        },
+                        color = Color(0xFF8F9DAA),
+                        fontSize = 10.sp
+                    )
                 }
             }
         }
@@ -293,6 +338,37 @@ fun VimeusSettingsContent(
                     Text("• Reproducción en el reproductor web con bloqueo de anuncios.", color = Color(0xFFAFC0CE), fontSize = 11.sp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun VimeusPlayerModeButton(
+    label: String,
+    selected: Boolean,
+    primaryColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (selected) {
+        Button(
+            onClick = {},
+            colors = ButtonDefaults.buttonColors(
+                containerColor = primaryColor,
+                contentColor = Color.Black
+            ),
+            shape = RoundedCornerShape(8.dp),
+            modifier = modifier
+        ) {
+            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        }
+    } else {
+        OutlinedButton(
+            onClick = onClick,
+            shape = RoundedCornerShape(8.dp),
+            modifier = modifier
+        ) {
+            Text(label, color = primaryColor, fontSize = 11.sp)
         }
     }
 }

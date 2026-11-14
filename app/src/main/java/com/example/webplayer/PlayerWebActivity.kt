@@ -3,6 +3,7 @@ package com.example.webplayer
 import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -11,6 +12,7 @@ import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.util.Log
 import android.util.Rational
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -77,6 +79,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
@@ -97,6 +102,8 @@ import androidx.webkit.WebViewFeature
 import com.example.BuildConfig
 import com.example.extensions.ExtensionEngine
 import com.example.data.nativeplayer.UnlimplayResolver
+import com.example.data.unlimplay.UnlimplayConfigStore
+import com.example.data.vimeus.VimeusConfigStore
 import com.example.data.webepisodes.WebEpisodeWatchStore
 import com.example.data.model.VideoFitMode
 import com.example.extensions.ExtensionNetworkFilter
@@ -131,6 +138,59 @@ class PlayerWebActivity : ComponentActivity() {
         const val EXTRA_EPISODE_INDEX = "extra_episode_index"
         const val EXTRA_EPISODE_WATCH_KEYS = "extra_episode_watch_keys"
         const val EXTRA_DISABLE_BUILTIN_ADBLOCK = "extra_disable_builtin_adblock"
+
+        /**
+         * Opens an IPTV entry that is an HTML iframe embed. The embed page is
+         * wrapped in the Activity's own iframe (`EXTRA_USE_IFRAME`) so its
+         * player UI, fullscreen button and ads behave like the provider
+         * expects instead of being fed to ExoPlayer.
+         *
+         * Generic embed lists (the `embed.<host>/embed/<canal>.php` family) are
+         * built on the same uqload/streamtape stack used by Vimeus: their
+         * "adblock detected" bait script is what feeds the player, so the
+         * cosmetic shields are skipped here too. Otherwise the page renders
+         * "disable ADBlock plugin and allow pop-ups" instead of the channel.
+         */
+        fun openEmbed(
+            context: Context,
+            url: String,
+            title: String,
+            queueUrls: List<String> = emptyList(),
+            queueTitles: List<String> = emptyList(),
+            queueIndex: Int = -1
+        ) {
+            val intent = Intent(context, PlayerWebActivity::class.java).apply {
+                putExtra(EXTRA_URL, url)
+                putExtra(EXTRA_TITLE, title)
+                putExtra(EXTRA_USE_IFRAME, true)
+                putExtra(EXTRA_DISABLE_BUILTIN_ADBLOCK, true)
+                // Keep the request same-origin with the embed host. Many
+                // providers reject a foreign referer when loading in a frame.
+                putExtra(EXTRA_REFERER, originOf(url))
+                // Media next/previous walks adjacent embeds (episodes of a
+                // series or channels of the same category) by reloading the
+                // wrapper iframe with the neighbour URL.
+                if (queueUrls.isNotEmpty()) {
+                    putStringArrayListExtra(
+                        EXTRA_EPISODE_URLS,
+                        ArrayList(queueUrls.filter { it.isNotBlank() })
+                    )
+                    putStringArrayListExtra(EXTRA_EPISODE_TITLES, ArrayList(queueTitles))
+                    putExtra(EXTRA_EPISODE_INDEX, queueIndex)
+                }
+            }
+            if (context !is android.app.Activity) {
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+        }
+
+        private fun originOf(url: String): String? = runCatching {
+            val uri = android.net.Uri.parse(url)
+            val scheme = uri.scheme ?: return@runCatching null
+            val host = uri.host ?: return@runCatching null
+            "$scheme://$host/"
+        }.getOrNull()
 
         val AUTO_NEXT_SCRIPT = """
             (function() {
@@ -176,6 +236,98 @@ class PlayerWebActivity : ComponentActivity() {
             })();
         """.trimIndent()
 
+        /**
+         * Installed in every frame, including cross-origin embeds. Provider
+         * players live inside an iframe, so the Activity cannot call their
+         * JavaScript; each frame instead polls the native bridge for a
+         * pending playback command and applies it to its own <video>.
+         * A polling helper is the only reliable way to reach Unlimplay,
+         * Vimeus and similar players without knowing their internal API.
+         */
+        val PLAYER_KEYS_SCRIPT = """
+            (function() {
+                if (window.__bloodersKeysInstalled) return;
+                window.__bloodersKeysInstalled = true;
+                window.__bloodersKeysApplied = 0;
+
+                function applyCommand(cmd) {
+                    try {
+                        var videos = document.querySelectorAll('video');
+                        if (!videos.length) {
+                            if (cmd === 'toggle' || cmd === 'play') {
+                                var button = document.querySelector(
+                                    '.vjs-big-play-button, .jw-display-icon-container, ' +
+                                    '.plyr__control[data-plyr="play"], [aria-label*="play" i], ' +
+                                    '[class*="play-button"], [class*="playButton"]'
+                                );
+                                if (button) button.click();
+                                return !!button;
+                            }
+                            return false;
+                        }
+                        for (var i = 0; i < videos.length; i++) {
+                            var v = videos[i];
+                            if (!v) continue;
+                            if (cmd === 'toggle') {
+                                if (v.paused) {
+                                    var p = v.play();
+                                    if (p && p.catch) p.catch(function() {});
+                                } else {
+                                    v.pause();
+                                }
+                            } else if (cmd === 'play') {
+                                var p2 = v.play();
+                                if (p2 && p2.catch) p2.catch(function() {});
+                            } else if (cmd === 'pause') {
+                                v.pause();
+                            } else if (cmd.indexOf('seek:') === 0) {
+                                var delta = parseFloat(cmd.substring(5));
+                                if (!isFinite(delta)) continue;
+                                var max = isFinite(v.duration)
+                                    ? v.duration
+                                    : v.currentTime + delta;
+                                v.currentTime = Math.max(
+                                    0,
+                                    Math.min(max, v.currentTime + delta)
+                                );
+                            }
+                        }
+                        return true;
+                    } catch(e) {
+                        return false;
+                    }
+                }
+
+                setInterval(function() {
+                    try {
+                        if (!window.BloodersKeys || !window.BloodersKeys.poll) return;
+                        var raw = window.BloodersKeys.poll();
+                        if (!raw) return;
+                        var split = raw.indexOf(':');
+                        if (split <= 0) return;
+                        var id = raw.substring(0, split);
+                        if (id === window.__bloodersKeysLastId) return;
+                        // Only a frame that actually had a <video> (or a
+                        // recognisable play button) acknowledges the command.
+                        // Otherwise the Activity's 450 ms fallback still runs
+                        // the old touch/JS path.
+                        if (!applyCommand(raw.substring(split + 1))) return;
+                        window.__bloodersKeysLastId = id;
+                        window.__bloodersKeysApplied++;
+                        try {
+                            if (window.BloodersKeys && window.BloodersKeys.ack) {
+                                window.BloodersKeys.ack(id);
+                            }
+                        } catch(e) {}
+                    } catch(e) {}
+                }, 120);
+            })();
+        """.trimIndent()
+
+        private const val PLAYER_COMMAND_TTL_MS = 1_500L
+        private const val EPISODE_SWITCH_COOLDOWN_MS = 700L
+        private const val KEYS_TAG = "BloodersKeys"
+
         private const val DEFAULT_REFERER = "https://nsrplay.space/"
         private fun desktopUserAgent(major: Int): String =
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$major.0.0.0 Safari/537.36"
@@ -193,6 +345,9 @@ class PlayerWebActivity : ComponentActivity() {
     private var startUrl: String = ""
     private var referer: String = DEFAULT_REFERER
     private var useIframe: Boolean = false
+    private var unlimplayEmbedMode: Boolean = false
+    private var vimeusEmbedMode: Boolean = false
+    private var vimeusFallbackTried: Boolean = false
     private var blockGamblingAds: Boolean = true
     private var disableBuiltinAdblock: Boolean = false
     private var legacyWebView: Boolean = false
@@ -201,6 +356,18 @@ class PlayerWebActivity : ComponentActivity() {
     private var episodeWatchKeys: List<String> = emptyList()
     private var episodeIndex: Int = -1
     private var lastAutoNextAt: Long = 0L
+    private var lastEpisodeSwitchAt: Long = 0L
+    // Set while the Compose bar (or another Compose button) owns the D-pad,
+    // so OK and left/right keep navigating the UI instead of the video.
+    private var composeControlFocused: Boolean = false
+    // Pending playback command for the per-frame JavaScript bridge.
+    private val playerCommandSeq = java.util.concurrent.atomic.AtomicLong(0)
+    @Volatile
+    private var pendingCommand: PendingCommand? = null
+    @Volatile
+    private var playerCommandDelivered: Boolean = false
+
+    private class PendingCommand(val id: Long, val text: String, val at: Long)
     private var restoringFromBlank = false
     private var chromeMajorVersion: Int = 128
     private var extensionScriptHandler: ScriptHandler? = null
@@ -209,6 +376,9 @@ class PlayerWebActivity : ComponentActivity() {
     private var customFitButton: View? = null
 
     private var controlsVisible by mutableStateOf(true)
+    // Incremented by MENU/Back so the Compose bar can move D-pad focus into
+    // its first button once the bar has been composed.
+    private var controlsFocusRequest by mutableIntStateOf(0)
     private var isPip by mutableStateOf(false)
     private var isLoading by mutableStateOf(true)
     private var loadProgress by mutableIntStateOf(0)
@@ -249,6 +419,20 @@ class PlayerWebActivity : ComponentActivity() {
         markCurrentEpisodeWatched()
         referer = intent.getStringExtra(EXTRA_REFERER).orEmpty().ifBlank { DEFAULT_REFERER }
         useIframe = intent.getBooleanExtra(EXTRA_USE_IFRAME, false)
+        // Unlimplay and Vimeus can be played two ways: the native ExoPlayer
+        // path (direct HLS read from the embed HTML) or the provider's own
+        // embed UI inside the WebView. Only the embed shows idioma,
+        // servidores, expandir and PiP, so the provider choice decides here.
+        unlimplayEmbedMode = useIframe &&
+            startUrl.isNotBlank() &&
+            UnlimplayResolver.supports(startUrl) &&
+            UnlimplayConfigStore(this).playerMode() ==
+            UnlimplayConfigStore.PLAYER_MODE_EMBED
+        vimeusEmbedMode = useIframe &&
+            startUrl.isNotBlank() &&
+            isVimeusHost(startUrl) &&
+            VimeusConfigStore(this).playerMode() ==
+            VimeusConfigStore.PLAYER_MODE_EMBED
         blockGamblingAds = getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
             .getBoolean("block_gambling_ads", true)
         videoFitMode = VideoFitMode.fromId(
@@ -278,6 +462,7 @@ class PlayerWebActivity : ComponentActivity() {
         installDocumentStartExtensions()
         setupAutoNext()
         setupVideoFit()
+        setupPlayerKeys()
 
         setContent {
             MyApplicationTheme {
@@ -291,6 +476,7 @@ class PlayerWebActivity : ComponentActivity() {
                     desktopMode = desktopMode,
                     playbackSpeed = playbackSpeed,
                     controlsVisible = controlsVisible,
+                    controlsFocusRequest = controlsFocusRequest,
                     isPip = isPip,
                     isFullscreenVideo = isFullscreenVideo,
                     pointerMode = pointerMode,
@@ -306,10 +492,14 @@ class PlayerWebActivity : ComponentActivity() {
                     onToggleDesktop = { toggleDesktopMode() },
                     onCycleSpeed = { cycleSpeed() },
                     onEnterPip = { enterPipMode() },
-                    onTogglePointer = { togglePointerMode() },
+                    onTogglePointer = {
+                        togglePointerMode()
+                        if (pointerMode) hideControls()
+                    },
                     onRetry = { retry() },
                     onShowControls = { controlsVisible = true },
-                    onHideControls = { controlsVisible = false },
+                    onHideControls = { hideControls() },
+                    onComposeFocusChanged = { composeControlFocused = it },
                     onClose = { finish() }
                 )
                 if (showVideoFitDialog) {
@@ -329,7 +519,9 @@ class PlayerWebActivity : ComponentActivity() {
             errorMessage = "No se recibió un enlace de reproducción."
             isLoading = false
         } else {
-            if (UnlimplayResolver.supports(startUrl)) {
+            if (UnlimplayResolver.supports(startUrl) &&
+                (!unlimplayEmbedMode || legacyWebView)
+            ) {
                 // Unlimplay exposes the real HLS list in its embed HTML.
                 // Reading it avoids the unresponsive in-iframe play button
                 // and gives ExoPlayer native D-pad controls.
@@ -370,7 +562,7 @@ class PlayerWebActivity : ComponentActivity() {
                 }
             } else if (
                 com.example.data.nativeplayer.NativeHlsResolver.supports(startUrl) &&
-                (legacyWebView || isVimeusHost(startUrl))
+                (legacyWebView || (isVimeusHost(startUrl) && !vimeusEmbedMode))
             ) {
                 lifecycleScope.launch {
                     val nativeUrl = com.example.data.nativeplayer.NativeHlsResolver.resolve(startUrl)
@@ -469,6 +661,38 @@ class PlayerWebActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * If the Vimeus embed is selected but the provider page fails (it has been
+     * answering 503), keep the previous behavior: play the same title from
+     * Unlimplay with ExoPlayer instead of leaving the user on an error page.
+     * Only one attempt is made per player screen.
+     */
+    private fun fallbackVimeusEmbedIfNeeded() {
+        if (!vimeusEmbedMode || vimeusFallbackTried) return
+        vimeusFallbackTried = true
+        lifecycleScope.launch {
+            val fallback = resolveVimeusFallback(startUrl) ?: return@launch
+            if (isFinishing || isDestroyed) return@launch
+            startActivity(
+                Intent(
+                    this@PlayerWebActivity,
+                    com.example.player.NativeHlsActivity::class.java
+                )
+                    .putExtra(com.example.player.NativeHlsActivity.EXTRA_URL, fallback.url)
+                    .putExtra(com.example.player.NativeHlsActivity.EXTRA_TITLE, pageTitle)
+                    .putExtra(
+                        com.example.player.NativeHlsActivity.EXTRA_REFERER,
+                        fallback.referer
+                    )
+                    .putExtra(
+                        com.example.player.NativeHlsActivity.EXTRA_USER_AGENT,
+                        fallback.userAgent
+                    )
+            )
+            finish()
+        }
+    }
+
     private fun findTmdbId(imdbId: String?): Long? {
         val key = BuildConfig.UNLIMPLAY_TMDB_API_KEY
         if (imdbId.isNullOrBlank() || key.isBlank()) return null
@@ -515,15 +739,33 @@ class PlayerWebActivity : ComponentActivity() {
      */
     /**
      * Remote-control support for web players that only expose a touch play
-     * button. Media keys always control the video; navigation keys are left to
-     * Compose unless the WebView owns the focus.
+     * button. Media keys always control the video and never need WebView
+     * focus; D-pad keys only reach the video while the Compose bar does not
+     * own the focus, so the top bar stays navigable.
      */
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN &&
             (event.keyCode == KeyEvent.KEYCODE_MENU ||
                 event.keyCode == KeyEvent.KEYCODE_TV_CONTENTS_MENU)
         ) {
-            togglePointerMode()
+            // MENU leaves the pointer if it is active; otherwise it shows or
+            // hides the top bar and moves D-pad focus into it, so recargar,
+            // compartir, puntero, velocidad, escritorio, PiP and cerrar are
+            // reachable with the remote.
+            when {
+                pointerMode -> {
+                    // Leaving the pointer also brings the bar back, so the
+                    // next MENU press can use it.
+                    togglePointerMode()
+                    controlsVisible = true
+                    controlsFocusRequest++
+                }
+                controlsVisible -> hideControls()
+                else -> {
+                    controlsVisible = true
+                    controlsFocusRequest++
+                }
+            }
             return true
         }
         if (pointerMode) {
@@ -553,49 +795,129 @@ class PlayerWebActivity : ComponentActivity() {
                 }
             }
         }
-        if (event.action == KeyEvent.ACTION_DOWN) {
+        // A visible error panel has its own buttons; leave its keys alone.
+        if (event.action == KeyEvent.ACTION_DOWN && errorMessage == null) {
+            val firstPress = event.repeatCount == 0
             when (event.keyCode) {
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                KeyEvent.KEYCODE_MEDIA_PLAY,
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (firstPress) sendPlayerCommand("toggle")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    if (firstPress) sendPlayerCommand("play")
+                    return true
+                }
                 KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                    if (useIframe) tapCenter()
-                    else webView.evaluateJavascript(PlayerAdBlocker.TOGGLE_PLAY_SCRIPT, null)
+                    if (firstPress) sendPlayerCommand("pause")
                     return true
                 }
-                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                KeyEvent.KEYCODE_MEDIA_STOP -> {
+                    if (firstPress) sendPlayerCommand("pause")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    sendPlayerCommand("seek:10")
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    sendPlayerCommand("seek:-10")
+                    return true
+                }
+                // Previous/Next change episode inside a series (or source when
+                // the playlist has several). Without a queue they fall back to
+                // a 10 s seek, which is what the old mapping did.
                 KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                    webView.evaluateJavascript(PlayerAdBlocker.seekScript(10), null)
+                    if (!switchEpisode(1)) sendPlayerCommand("seek:10")
                     return true
                 }
-                KeyEvent.KEYCODE_MEDIA_REWIND,
                 KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                    webView.evaluateJavascript(PlayerAdBlocker.seekScript(-10), null)
+                    if (!switchEpisode(-1)) sendPlayerCommand("seek:-10")
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER,
                 KeyEvent.KEYCODE_NUMPAD_ENTER,
                 KeyEvent.KEYCODE_SPACE -> {
-                    if (webView.hasFocus()) {
-                        tapCenter()
+                    if (!composeControlFocused) {
+                        if (firstPress) sendPlayerCommand("toggle")
                         return true
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (webView.hasFocus()) {
-                        webView.evaluateJavascript(PlayerAdBlocker.seekScript(-10), null)
+                    if (!composeControlFocused) {
+                        sendPlayerCommand("seek:-10")
                         return true
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (webView.hasFocus()) {
-                        webView.evaluateJavascript(PlayerAdBlocker.seekScript(10), null)
+                    if (!composeControlFocused) {
+                        sendPlayerCommand("seek:10")
                         return true
                     }
                 }
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    /**
+     * Publishes a playback command for the per-frame script. The controller
+     * itself lives inside a cross-origin iframe, so a normal
+     * evaluateJavascript() would never reach it.
+     */
+    private fun sendPlayerCommand(command: String) {
+        if (!::webView.isInitialized) return
+        val pending = PendingCommand(
+            id = playerCommandSeq.incrementAndGet(),
+            text = command,
+            at = SystemClock.uptimeMillis()
+        )
+        pendingCommand = pending
+        playerCommandDelivered = false
+        Log.d(KEYS_TAG, "send #${pending.id} $command")
+        webView.postDelayed({
+            // No frame is running the helper (old WebView or a page that
+            // blocks it): keep the previous JS/tap behaviour as a fallback.
+            if (playerCommandDelivered || pendingCommand !== pending) return@postDelayed
+            if (SystemClock.uptimeMillis() - pending.at > PLAYER_COMMAND_TTL_MS) {
+                return@postDelayed
+            }
+            Log.d(KEYS_TAG, "fallback #${pending.id} $command")
+            when {
+                command == "seek:10" ->
+                    webView.evaluateJavascript(PlayerAdBlocker.seekScript(10), null)
+                command == "seek:-10" ->
+                    webView.evaluateJavascript(PlayerAdBlocker.seekScript(-10), null)
+                useIframe -> tapCenter()
+                else -> webView.evaluateJavascript(
+                    PlayerAdBlocker.TOGGLE_PLAY_SCRIPT,
+                    null
+                )
+            }
+        }, 450)
+    }
+
+    /**
+     * Moves through the episode/source queue of the current series.
+     * Returns false when there is nothing to switch to, so the caller can
+     * fall back to a time seek.
+     */
+    private fun switchEpisode(delta: Int): Boolean {
+        if (episodeIndex !in episodeUrls.indices) return false
+        val target = episodeIndex + delta
+        if (target !in episodeUrls.indices) return false
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastEpisodeSwitchAt < EPISODE_SWITCH_COOLDOWN_MS) return true
+        lastEpisodeSwitchAt = now
+        episodeIndex = target
+        markCurrentEpisodeWatched()
+        startUrl = episodeUrls[episodeIndex]
+        pageTitle = episodeTitles.getOrNull(episodeIndex) ?: pageTitle
+        isLoading = true
+        loadProgress = 0
+        errorMessage = null
+        loadStartUrl()
+        return true
     }
 
     /**
@@ -636,6 +958,15 @@ class PlayerWebActivity : ComponentActivity() {
         }
     }
 
+    /**
+     * Hides the Compose bar and gives the D-pad back to the WebView, so
+     * left/right seek and OK play/pause keep working after using the menu.
+     */
+    private fun hideControls() {
+        controlsVisible = false
+        if (::webView.isInitialized) webView.requestFocus()
+    }
+
     private fun changeVideoFitMode(mode: VideoFitMode) {
         videoFitMode = mode
         videoFitModeId = mode.id
@@ -669,6 +1000,50 @@ class PlayerWebActivity : ComponentActivity() {
         @JavascriptInterface
         fun onVideoState(playing: Boolean, width: Int, height: Int) {
             runOnUiThread { webVideoPlaying = playing && width > 0 && height > 0 }
+        }
+    }
+
+    /**
+     * Bridge used by [PLAYER_KEYS_SCRIPT]. Every frame polls it, so commands
+     * reach the provider player even when it is inside a cross-origin iframe.
+     * Each frame applies a command only once per id.
+     */
+    @SuppressLint("JavascriptInterface")
+    private fun setupPlayerKeys() {
+        try {
+            webView.addJavascriptInterface(PlayerKeysBridge(), "BloodersKeys")
+        } catch (_: Throwable) {
+            return
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                PLAYER_KEYS_SCRIPT,
+                setOf("*")
+            )
+        }
+    }
+
+    private inner class PlayerKeysBridge {
+        @JavascriptInterface
+        fun poll(): String {
+            val pending = pendingCommand ?: return ""
+            if (SystemClock.uptimeMillis() - pending.at > PLAYER_COMMAND_TTL_MS) return ""
+            return "${pending.id}:${pending.text}"
+        }
+
+        /**
+         * Called by a frame only after it applied the command to a video.
+         * Without it the command is considered undelivered and the Activity
+         * falls back to a touch/JS action after 450 ms.
+         */
+        @JavascriptInterface
+        fun ack(id: String) {
+            val pending = pendingCommand ?: return
+            if (id == pending.id.toString()) {
+                playerCommandDelivered = true
+                Log.d(KEYS_TAG, "ack #$id ${pending.text}")
+            }
         }
     }
 
@@ -947,6 +1322,9 @@ class PlayerWebActivity : ComponentActivity() {
                 }
                 view?.evaluateJavascript(PlayerAdBlocker.AUTOPLAY_SCRIPT, null)
                 view?.evaluateJavascript(PlayerVideoFit.SCRIPT, null)
+                // Main-frame fallback for WebViews without document-start
+                // scripts; the guard inside the script keeps it idempotent.
+                view?.evaluateJavascript(PLAYER_KEYS_SCRIPT, null)
                 if (episodeIndex in 0 until episodeUrls.lastIndex) {
                     view?.evaluateJavascript(AUTO_NEXT_SCRIPT, null)
                 }
@@ -959,12 +1337,16 @@ class PlayerWebActivity : ComponentActivity() {
                     // Cross-origin iframes cannot be scripted; a synthetic tap
                     // in the centre presses the provider's own play overlay.
                     webView.postDelayed({ tapCenter() }, 1_800)
-                    // Tap the usual lower-right "Saltar anuncio" position
-                    // without touching the central play/pause area.
-                    listOf(3_500L, 4_200L, 4_900L, 5_600L, 6_300L, 7_000L, 7_700L)
-                        .forEach { delayMs ->
-                            webView.postDelayed({ tapSkipArea() }, delayMs)
-                        }
+                    if (!unlimplayEmbedMode && !vimeusEmbedMode) {
+                        // Tap the usual lower-right "Saltar anuncio" position
+                        // without touching the central play/pause area. Skipped
+                        // on provider embeds: that corner is part of their own
+                        // bar (idioma, servidores, expandir, PiP).
+                        listOf(3_500L, 4_200L, 4_900L, 5_600L, 6_300L, 7_000L, 7_700L)
+                            .forEach { delayMs ->
+                                webView.postDelayed({ tapSkipArea() }, delayMs)
+                            }
+                    }
                 }
                 if (url != null) {
                     val extensionScript =
@@ -988,6 +1370,20 @@ class PlayerWebActivity : ComponentActivity() {
                 if (request?.isForMainFrame == true) {
                     isLoading = false
                     errorMessage = "No se pudo abrir el reproductor. Revisa tu conexión e inténtalo de nuevo."
+                    fallbackVimeusEmbedIfNeeded()
+                }
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                errorResponse: WebResourceResponse?
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (request?.isForMainFrame == true &&
+                    (errorResponse?.statusCode ?: 0) >= 400
+                ) {
+                    fallbackVimeusEmbedIfNeeded()
                 }
             }
         }
@@ -1120,6 +1516,7 @@ class PlayerWebActivity : ComponentActivity() {
             customViewCallback = null
         }
         controlsVisible = true
+        controlsFocusRequest++
         exitHintVisible = true
         exitHintJob?.cancel()
         exitHintJob = lifecycleScope.launch {
@@ -1235,6 +1632,7 @@ private fun PlayerWebScreen(
     desktopMode: Boolean,
     playbackSpeed: Float,
     controlsVisible: Boolean,
+    controlsFocusRequest: Int,
     isPip: Boolean,
     isFullscreenVideo: Boolean,
     pointerMode: Boolean,
@@ -1254,11 +1652,23 @@ private fun PlayerWebScreen(
     onRetry: () -> Unit,
     onShowControls: () -> Unit,
     onHideControls: () -> Unit,
+    onComposeFocusChanged: (Boolean) -> Unit,
     onClose: () -> Unit
 ) {
     var shareVisible by remember { mutableStateOf(false) }
     var pointerHintVisible by remember { mutableStateOf(false) }
     var webControlsHintVisible by remember { mutableStateOf(false) }
+    val topBarFocusRequester = remember { FocusRequester() }
+    var topBarFocused by remember { mutableStateOf(false) }
+    var handleFocused by remember { mutableStateOf(false) }
+    var fitButtonFocused by remember { mutableStateOf(false) }
+    var handleFocusRequest by remember { mutableIntStateOf(0) }
+
+    // The Activity needs to know when a Compose button owns the D-pad: only
+    // then OK/left/right must navigate the UI instead of the video.
+    LaunchedEffect(topBarFocused, handleFocused, fitButtonFocused) {
+        onComposeFocusChanged(topBarFocused || handleFocused || fitButtonFocused)
+    }
 
     BackHandler {
         if (shareVisible) {
@@ -1278,8 +1688,36 @@ private fun PlayerWebScreen(
         }
     }
 
-    LaunchedEffect(controlsVisible) {
-        if (controlsVisible) {
+    // MENU/Back ask the bar to take D-pad focus once it is on screen.
+    LaunchedEffect(controlsFocusRequest, controlsVisible) {
+        if (controlsFocusRequest > 0 && controlsVisible) {
+            // The bar composes in the same frame the request arrives, so the
+            // first attempt can fail with "FocusRequester is not initialized".
+            // Wait for composition, then retry once if focus did not land.
+            delay(140)
+            runCatching { topBarFocusRequester.requestFocus() }
+            delay(180)
+            if (!topBarFocused) {
+                runCatching { topBarFocusRequester.requestFocus() }
+            }
+        }
+    }
+
+    // The tiny handle can also be pressed with OK on the remote. Only in that
+    // case (not on a touch tap) focus moves into the bar.
+    LaunchedEffect(handleFocusRequest) {
+        if (handleFocusRequest > 0) {
+            runCatching { topBarFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(controlsVisible, topBarFocused) {
+        if (!controlsVisible) {
+            topBarFocused = false
+        } else if (!topBarFocused) {
+            // Touch users keep the previous 5 s auto-hide. While the bar owns
+            // the D-pad focus it stays until MENU hides it, so navigation
+            // never races the timer.
             delay(5000)
             onHideControls()
         }
@@ -1330,6 +1768,7 @@ private fun PlayerWebScreen(
                         shape = CircleShape
                     )
                     .clickable(onClick = onOpenVideoFit)
+                    .onFocusChanged { fitButtonFocused = it.hasFocus }
                     .focusable()
                     .testTag("player_video_fit_button"),
                 contentAlignment = Alignment.Center
@@ -1413,6 +1852,8 @@ private fun PlayerWebScreen(
                     desktopMode = desktopMode,
                     playbackSpeed = playbackSpeed,
                     pointerMode = pointerMode,
+                    focusRequester = topBarFocusRequester,
+                    onControlFocused = { topBarFocused = true },
                     onBack = onBack,
                     onReload = onReload,
                     onToggleDesktop = onToggleDesktop,
@@ -1432,7 +1873,11 @@ private fun PlayerWebScreen(
                         .size(34.dp)
                         .clip(CircleShape)
                         .background(Color(0x66000000))
-                        .clickable(onClick = onShowControls)
+                        .clickable {
+                            onShowControls()
+                            if (handleFocused) handleFocusRequest++
+                        }
+                        .onFocusChanged { handleFocused = it.hasFocus }
                         .focusable()
                         .testTag("player_controls_handle"),
                     contentAlignment = Alignment.Center
@@ -1501,7 +1946,7 @@ private fun PlayerWebScreen(
             )
         } else if (webControlsHintVisible && !pointerMode) {
             Text(
-                text = "Idioma / Servidores: pulsa MENÚ o el puntero de la barra superior",
+                text = "MENÚ: barra superior · OK/⏯: pausa · ←/→: 10 s",
                 color = Color.White,
                 fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold,
@@ -1540,6 +1985,8 @@ private fun PlayerTopBar(
     desktopMode: Boolean,
     playbackSpeed: Float,
     pointerMode: Boolean,
+    focusRequester: FocusRequester,
+    onControlFocused: () -> Unit,
     onBack: () -> Unit,
     onReload: () -> Unit,
     onToggleDesktop: () -> Unit,
@@ -1564,6 +2011,8 @@ private fun PlayerTopBar(
         ControlIcon(
             icon = Icons.Default.ArrowBack,
             description = "Volver",
+            modifier = Modifier.focusRequester(focusRequester),
+            onFocused = onControlFocused,
             onClick = onBack
         )
 
@@ -1591,6 +2040,7 @@ private fun PlayerTopBar(
         ControlIcon(
             icon = Icons.Default.Refresh,
             description = "Recargar",
+            onFocused = onControlFocused,
             onClick = onReload
         )
 
@@ -1598,6 +2048,7 @@ private fun PlayerTopBar(
         ControlIcon(
             icon = Icons.Default.Share,
             description = "Compartir video",
+            onFocused = onControlFocused,
             onClick = onShare
         )
 
@@ -1606,6 +2057,7 @@ private fun PlayerTopBar(
             icon = Icons.Default.AdsClick,
             description = "Puntero para controles web",
             tint = if (pointerMode) Color(0xFFCCFF00) else Color.White,
+            onFocused = onControlFocused,
             onClick = onTogglePointer
         )
 
@@ -1614,6 +2066,7 @@ private fun PlayerTopBar(
                 .size(38.dp)
                 .clip(CircleShape)
                 .clickable(onClick = onCycleSpeed)
+                .onFocusChanged { if (it.hasFocus) onControlFocused() }
                 .focusable()
                 .testTag("player_speed_button"),
             contentAlignment = Alignment.Center
@@ -1634,18 +2087,21 @@ private fun PlayerTopBar(
             icon = Icons.Default.DesktopWindows,
             description = "Modo escritorio",
             tint = if (desktopMode) Color(0xFFCCFF00) else Color.White,
+            onFocused = onControlFocused,
             onClick = onToggleDesktop
         )
 
         ControlIcon(
             icon = Icons.Default.PictureInPicture,
             description = "Picture in picture",
+            onFocused = onControlFocused,
             onClick = onEnterPip
         )
 
         ControlIcon(
             icon = Icons.Default.Close,
             description = "Cerrar reproductor",
+            onFocused = onControlFocused,
             onClick = onClose
         )
     }
@@ -1656,13 +2112,16 @@ private fun ControlIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     description: String,
     tint: Color = Color.White,
+    modifier: Modifier = Modifier,
+    onFocused: () -> Unit = {},
     onClick: () -> Unit
 ) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .size(38.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick)
+            .onFocusChanged { if (it.hasFocus) onFocused() }
             .focusable(),
         contentAlignment = Alignment.Center
     ) {

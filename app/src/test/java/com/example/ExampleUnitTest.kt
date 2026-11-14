@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.model.PlaylistItem
 import com.example.data.parser.IptvDownloader
 import com.example.data.parser.M3uParser
 import org.junit.Assert.assertEquals
@@ -46,6 +47,55 @@ class ExampleUnitTest {
         assertTrue(items.any { it.name == "Deportes VIP" })
         assertFalse(items.any { it.name == "Canal Basura 1" })
         assertFalse(items.any { it.name == "Canal Adultos" })
+    }
+
+    @Test
+    fun m3uParser_iframeEntries_extractSrcAndMarkEmbed() {
+        val embedPlaylist = """
+            #EXTM3U
+
+            #EXTINF:-1, ESPN PREMIUM LAT
+            <iframe src="https://embed.example.fun/embed/espnpremium.php" width="100%" height="100%" scrolling="no" frameborder="0" allowfullscreen="true"></iframe>
+
+            #EXTINF:-1, TUDN
+            <iframe src="https://embed.example.fun/embed/tudn.php?a=1&amp;b=2" allowfullscreen></iframe>
+
+            #EXTINF:-1, Canal Normal
+            http://stream.example.com/live/9.m3u8
+        """.trimIndent()
+
+        val items = M3uParser.parseFiltered(embedPlaylist)
+
+        assertEquals(3, items.size)
+        val espn = items.first { it.name == "ESPN PREMIUM LAT" }
+        assertTrue(espn.isEmbed)
+        assertEquals("https://embed.example.fun/embed/espnpremium.php", espn.embedPlaybackUrl)
+
+        val tudn = items.first { it.name == "TUDN" }
+        assertTrue(tudn.isEmbed)
+        assertEquals("https://embed.example.fun/embed/tudn.php?a=1&b=2", tudn.embedPlaybackUrl)
+
+        val normal = items.first { it.name == "Canal Normal" }
+        assertFalse(normal.isEmbed)
+        assertEquals(null, normal.embedPlaybackUrl)
+    }
+
+    @Test
+    fun playlistItem_legacyIframeStreamUrl_stillResolvesEmbed() {
+        // Lists imported before 2.88 stored the whole tag as streamUrl.
+        val legacy = PlaylistItem(
+            id = "1",
+            name = "Viejo",
+            streamUrl = "<iframe src=\"https://embed.example.fun/embed/old.php\"></iframe>"
+        )
+        assertEquals("https://embed.example.fun/embed/old.php", legacy.embedPlaybackUrl)
+
+        val direct = PlaylistItem(
+            id = "2",
+            name = "Directo",
+            streamUrl = "http://stream.example.com/live/1.m3u8"
+        )
+        assertEquals(null, direct.embedPlaybackUrl)
     }
 
     @Test

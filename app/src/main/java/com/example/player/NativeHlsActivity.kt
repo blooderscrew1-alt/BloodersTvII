@@ -249,7 +249,85 @@ class NativeHlsActivity : Activity() {
             }
             return true
         }
+        if (event.action == KeyEvent.ACTION_DOWN && player != null) {
+            // Remote multimedia keys control ExoPlayer directly. DPAD left/
+            // right seek only while the controller is hidden so the visible
+            // button row keeps its normal D-pad navigation.
+            val controllerVisible = isControllerVisible()
+            val firstPress = event.repeatCount == 0
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MENU,
+                KeyEvent.KEYCODE_TV_CONTENTS_MENU -> {
+                    playerView?.showController()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                    if (firstPress) togglePlayPause()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    if (firstPress) player?.play()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PAUSE,
+                KeyEvent.KEYCODE_MEDIA_STOP -> {
+                    if (firstPress) player?.pause()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                    seekBy(10_000L)
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND,
+                KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                    seekBy(-10_000L)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (!controllerVisible) {
+                        seekBy(-10_000L)
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (!controllerVisible) {
+                        seekBy(10_000L)
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (!controllerVisible) {
+                        if (firstPress) togglePlayPause()
+                        return true
+                    }
+                }
+            }
+        }
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun togglePlayPause() {
+        val exo = player ?: return
+        if (exo.isPlaying) exo.pause() else exo.play()
+    }
+
+    /** True while the ExoPlayer controller row is on screen. */
+    private fun isControllerVisible(): Boolean {
+        val controller = playerView?.findViewById<View>(
+            androidx.media3.ui.R.id.exo_controller
+        ) ?: return false
+        return controller.isShown
+    }
+
+    private fun seekBy(deltaMs: Long) {
+        val exo = player ?: return
+        val duration = exo.duration
+        val target = exo.currentPosition + deltaMs
+        val max = if (duration > 0L) duration else Long.MAX_VALUE
+        exo.seekTo(target.coerceIn(0L, max))
     }
 
     private fun showShareDialog(url: String, title: String) {

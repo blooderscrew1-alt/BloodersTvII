@@ -20,6 +20,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import com.example.data.iptv.IptvEpisode
 import com.example.data.iptv.IptvSeriesGrouping
 import com.example.data.model.PlaylistItem
@@ -37,6 +38,7 @@ import com.example.ui.screens.SeriesScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TelevisionScreen
 import com.example.ui.theme.MyApplicationTheme
+import com.example.webplayer.PlayerWebActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -104,10 +106,30 @@ fun MainApp(
     var isSearchOpen by remember { mutableStateOf(false) }
     var fullscreenItem by remember { mutableStateOf<PlaylistItem?>(null) }
     var fullscreenQueue by remember { mutableStateOf<List<IptvEpisode>>(emptyList()) }
+    val context = LocalContext.current
 
     // VOD playback resumes where the watch history left it. Live channels start
     // at the live edge.
     fun startPlayback(item: PlaylistItem, episodeQueue: List<IptvEpisode> = emptyList()) {
+        // HTML iframe entries cannot be decoded by ExoPlayer; open the WebView
+        // player instead.
+        val embedUrl = item.embedPlaybackUrl
+        if (embedUrl != null) {
+            playerManager.stop()
+            // Only embeds can be chained inside the WebView engine; a native
+            // neighbour would need ExoPlayer, which is not running here.
+            val embedQueue = episodeQueue.filter { it.item.embedPlaybackUrl != null }
+            val index = embedQueue.indexOfFirst { it.item.id == item.id }
+            PlayerWebActivity.openEmbed(
+                context = context,
+                url = embedUrl,
+                title = item.name,
+                queueUrls = embedQueue.map { it.item.embedPlaybackUrl ?: "" },
+                queueTitles = embedQueue.map { it.title },
+                queueIndex = index
+            )
+            return
+        }
         val resumePosition = if (item.type != ItemType.LIVE) {
             repository.history.value.firstOrNull { it.itemId == item.id }?.positionMs ?: 0L
         } else {
@@ -180,8 +202,14 @@ fun MainApp(
                             repository = repository,
                             playerManager = playerManager,
                             onEnterFullscreen = { item ->
-                                fullscreenQueue = emptyList()
-                                fullscreenItem = item
+                                val embedUrl = item.embedPlaybackUrl
+                                if (embedUrl != null) {
+                                    playerManager.stop()
+                                    PlayerWebActivity.openEmbed(context, embedUrl, item.name)
+                                } else {
+                                    fullscreenQueue = emptyList()
+                                    fullscreenItem = item
+                                }
                             },
                             onNavigateToPlaylists = {
                                 currentTab = AppTab.PLAYLISTS

@@ -520,6 +520,7 @@ class IptvRepository(private val context: Context) {
                         var sourceId = "user"
                         var isHidden = false
                         var originalCategory: String? = null
+                        var isEmbed = false
 
                         while (reader.hasNext()) {
                             val key = reader.nextName()
@@ -577,6 +578,7 @@ class IptvRepository(private val context: Context) {
                                         reader.nextNull()
                                     }
                                 }
+                                "isEmbed" -> isEmbed = reader.nextBoolean()
                                 else -> reader.skipValue()
                             }
                         }
@@ -600,7 +602,8 @@ class IptvRepository(private val context: Context) {
                                     durationMs = durationMs,
                                     sourceId = sourceId,
                                     isHidden = isHidden,
-                                    originalCategory = originalCategory
+                                    originalCategory = originalCategory,
+                                    isEmbed = isEmbed
                                 )
                             )
                         }
@@ -669,6 +672,7 @@ class IptvRepository(private val context: Context) {
                     } else {
                         jsonWriter.name("originalCategory").nullValue()
                     }
+                    jsonWriter.name("isEmbed").value(ch.isEmbed)
                     jsonWriter.endObject()
                 }
                 jsonWriter.endArray()

@@ -21,6 +21,29 @@ class UnlimplayConfigStore(context: Context) {
 
     fun baseUrl(): String = normalizeBaseUrl(storedBaseUrl() ?: BuildConfig.UNLIMPLAY_BASE_URL)
 
+    /**
+     * How a Unlimplay /f/embed page is played.
+     *
+     * [PLAYER_MODE_NATIVE] resolves the HLS list inside the embed HTML and
+     * hands it to ExoPlayer: fast and D-pad friendly, but the provider's own
+     * bar (idioma, servidores, expandir, PiP) never exists.
+     *
+     * [PLAYER_MODE_EMBED] keeps the embed inside the WebView iframe wrapper,
+     * so the Unlimplay player and all of its controls stay on screen.
+     *
+     * Embed is the default: the provider bar is the reason to use Unlimplay.
+     * Native remains available for slow TV boxes and old WebViews.
+     */
+    fun playerMode(): String {
+        val stored = prefs.getString(KEY_PLAYER_MODE, null)
+        return if (stored == PLAYER_MODE_NATIVE) PLAYER_MODE_NATIVE else PLAYER_MODE_EMBED
+    }
+
+    fun savePlayerMode(mode: String) {
+        val clean = if (mode == PLAYER_MODE_EMBED) PLAYER_MODE_EMBED else PLAYER_MODE_NATIVE
+        prefs.edit().putString(KEY_PLAYER_MODE, clean).apply()
+    }
+
     fun save(apiKey: String?, baseUrl: String?) {
         val cleanKey = apiKey?.trim().orEmpty()
         val cleanBase = normalizeBaseUrl(baseUrl?.trim().orEmpty())
@@ -47,6 +70,10 @@ class UnlimplayConfigStore(context: Context) {
         private const val PREFS_NAME = "unlimplay_config"
         private const val KEY_API_KEY = "api_key"
         private const val KEY_BASE_URL = "base_url"
+        private const val KEY_PLAYER_MODE = "unlimplay_player_mode"
+
+        const val PLAYER_MODE_NATIVE = "native"
+        const val PLAYER_MODE_EMBED = "embed"
 
         fun normalizeBaseUrl(url: String): String = url.trim().trimEnd('/')
     }
