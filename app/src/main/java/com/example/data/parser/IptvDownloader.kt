@@ -1,6 +1,7 @@
 package com.example.data.parser
 
 import android.content.Context
+import com.example.data.network.HttpClients
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -24,9 +25,11 @@ object IptvDownloader {
 
     private val httpClient: OkHttpClient by lazy {
         val builder = OkHttpClient.Builder()
+            .connectionPool(HttpClients.connectionPool)
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(60, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .callTimeout(150, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
 

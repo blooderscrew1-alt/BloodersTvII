@@ -3,7 +3,6 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.pm.ActivityInfo
 import android.os.SystemClock
-import android.util.Log
 import android.view.KeyEvent
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
@@ -18,9 +17,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,7 +24,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -47,6 +42,7 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.PlayArrow
@@ -69,11 +65,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -81,6 +78,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.util.UnstableApi
@@ -89,6 +87,7 @@ import com.example.data.iptv.IptvEpisode
 import com.example.data.model.ItemType
 import com.example.data.model.PlaylistItem
 import com.example.data.model.VideoFitMode
+import com.example.data.player.ExternalPlayerManager
 import com.example.data.player.SmartPlayerManager
 import com.example.data.repository.IptvRepository
 import com.example.ui.components.VideoFitDialog
@@ -97,8 +96,6 @@ import com.example.ui.components.VideoShareDialog
 import com.example.webplayer.PlayerWebActivity
 import kotlinx.coroutines.delay
 import kotlin.math.abs
-
-private const val IPTV_TAG = "BloodersIptvKeys"
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -113,29 +110,37 @@ fun FullscreenPlayerScreen(
 ) {
     val context = LocalContext.current
     val configuration = LocalConfiguration.current
-    val allItems by repository.items.collectAsState()
+    val allItems by repository.visibleItems.collectAsState()
     val watchedIds by repository.watchedEpisodeIds.collectAsState()
     val isPlaying by playerManager.isPlaying.collectAsState()
     val videoAspectRatio by playerManager.videoAspectRatio.collectAsState()
     val videoFitMode by repository.videoFitMode.collectAsState()
     val mp2Audio by playerManager.mp2Audio.collectAsState()
-    val currentPos by playerManager.currentPosition.collectAsState()
-    val duration by playerManager.duration.collectAsState()
+    // Position/duration are collected only by the small progress bar below.
+    // Collecting them here recomposed the whole player tree every second.
     val playbackEnded by playerManager.playbackEnded.collectAsState()
     val hasEpisodeQueue = episodeQueue.isNotEmpty()
 
     var activeItem by remember { mutableStateOf(currentItem) }
+    val isSeriesContent = activeItem.type == ItemType.SERIES
     var showControls by remember { mutableStateOf(true) }
     var showChannelDrawer by remember { mutableStateOf(false) }
     var showFitDialog by remember { mutableStateOf(false) }
-    var openedVlcFor by remember { mutableStateOf<String?>(null) }
+    var openedExternalFor by remember { mutableStateOf<String?>(null) }
     var showShareDialog by remember { mutableStateOf(false) }
     var exitHintVisible by remember { mutableStateOf(false) }
-    var barFocused by remember { mutableStateOf(false) }
+    var controlsInteraction by remember { mutableIntStateOf(0) }
+    var selectedRow by remember { mutableIntStateOf(0) }
+    var selectedCol by remember { mutableIntStateOf(0) }
     var lastBackPressAt by remember { mutableStateOf(0L) }
-    val channelListFocusRequester = remember { FocusRequester() }
     val drawerFocusRequester = remember { FocusRequester() }
     val rootFocusRequester = remember { FocusRequester() }
+
+    val hasCenterRow = !activeItem.isLiveContent
+    // Row 0: Back/Share, row 1: seeking/play (VOD only),
+    // last row: list/other app/fit/close.
+    val rowSizes = if (hasCenterRow) intArrayOf(2, 3, 4) else intArrayOf(2, 4)
+    val bottomRow = rowSizes.lastIndex
 
     val screenAspectRatio = if (configuration.screenHeightDp > 0) {
         configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat()
@@ -155,51 +160,79 @@ fun FullscreenPlayerScreen(
     }
 
     LaunchedEffect(mp2Audio, activeItem.id) {
-        if (mp2Audio && openedVlcFor != activeItem.id) {
-            openedVlcFor = activeItem.id
-            playerManager.openVlcFallback()
+        if (mp2Audio && openedExternalFor != activeItem.id) {
+            openedExternalFor = activeItem.id
+            playerManager.openExternalFallback()
         }
     }
 
+    /** Sends the current channel/movie/series to the secondary player. */
+    fun openExternalPlayer() {
+        playerManager.pause()
+        ExternalPlayerManager.open(
+            context,
+            activeItem.streamUrl,
+            activeItem.name,
+            manual = true
+        )
+    }
+
     fun switchTo(item: PlaylistItem) {
+        val resolved = repository.items.value.firstOrNull { it.id == item.id } ?: item
         // Embed entries are web pages, not HLS streams. Leaving the native
         // fullscreen player and opening the WebView engine avoids ExoPlayer
         // trying to parse the embed URL.
-        val embedUrl = item.embedPlaybackUrl
+        val embedUrl = resolved.embedPlaybackUrl
         if (embedUrl != null) {
             playerManager.stop()
             onClose()
             // Chain adjacent embeds so the media keys keep zapping channels
-            // or series episodes inside the WebView engine.
-            val embedQueue = if (hasEpisodeQueue) {
-                episodeQueue.map { it.item }
+            // or series chapters inside the WebView engine.
+            val embedEpisodes = if (hasEpisodeQueue) {
+                episodeQueue.filter { it.item.embedPlaybackUrl != null }
+            } else {
+                emptyList()
+            }
+            val embedQueue = if (embedEpisodes.isNotEmpty()) {
+                embedEpisodes.map { it.item }
             } else {
                 allItems.filter {
-                    it.type == item.type &&
-                        it.category == item.category &&
+                    it.type == resolved.type &&
+                        it.category == resolved.category &&
                         it.embedPlaybackUrl != null
                 }
             }.filter { it.embedPlaybackUrl != null }
+            val queueTitles = if (embedEpisodes.isNotEmpty()) {
+                embedEpisodes.map { "T${it.season}E${it.episode} ${it.title}" }
+            } else {
+                embedQueue.map { it.name }
+            }
             PlayerWebActivity.openEmbed(
                 context = context,
                 url = embedUrl,
-                title = item.name,
-                queueUrls = embedQueue.map { it.embedPlaybackUrl ?: "" },
-                queueTitles = embedQueue.map { it.name },
-                queueIndex = embedQueue.indexOfFirst { it.id == item.id }
+                title = resolved.name,
+                queueUrls = embedQueue.map { it.embedPlaybackUrl.orEmpty() },
+                queueTitles = queueTitles,
+                queueIndex = embedQueue.indexOfFirst { it.id == resolved.id },
+                isSeries = hasEpisodeQueue || resolved.type == ItemType.SERIES
             )
             return
         }
-        val resumePosition = if (item.type != ItemType.LIVE) {
-            repository.history.value.firstOrNull { it.itemId == item.id }?.positionMs ?: 0L
+        val resumePosition = if (!resolved.isLiveContent) {
+            repository.history.value.firstOrNull { it.itemId == resolved.id }?.positionMs ?: 0L
         } else {
             0L
         }
-        activeItem = item
-        if (item.type == ItemType.LIVE) {
-            repository.rememberTvChannel(item)
+        activeItem = resolved
+        if (resolved.isLiveContent) {
+            repository.rememberTvChannel(resolved)
         }
-        playerManager.playStream(item.streamUrl, resumePosition)
+        playerManager.playStream(
+            url = resolved.streamUrl,
+            startPositionMs = resumePosition,
+            isLive = resolved.isLiveContent,
+            title = resolved.name
+        )
     }
 
     // Related channels in same category. Series playback uses its episode queue.
@@ -212,7 +245,16 @@ fun FullscreenPlayerScreen(
         }
     }
 
+    // Built once per queue change instead of mapping on every D-pad press.
+    val relativeItems = remember(channelList, episodeQueue, hasEpisodeQueue) {
+        if (hasEpisodeQueue) episodeQueue.map { it.item } else channelList
+    }
+
     fun seekBy(deltaMs: Long) {
+        // Read the latest tick directly instead of capturing a second-old
+        // recomposition value.
+        val currentPos = playerManager.currentPosition.value
+        val duration = playerManager.duration.value
         if (deltaMs < 0L) {
             playerManager.seekTo(maxOf(0L, currentPos + deltaMs))
         } else {
@@ -221,13 +263,43 @@ fun FullscreenPlayerScreen(
         }
     }
 
+    /** Moves the highlighted menu button inside the control bar. */
+    fun moveSelection(dx: Int, dy: Int) {
+        controlsInteraction++
+        if (dy != 0) {
+            selectedRow = (selectedRow + dy + rowSizes.size) % rowSizes.size
+            if (selectedCol >= rowSizes[selectedRow]) {
+                selectedCol = rowSizes[selectedRow] - 1
+            }
+        }
+        if (dx != 0) {
+            val size = rowSizes[selectedRow]
+            selectedCol = (selectedCol + dx + size) % size
+        }
+    }
+
+    /** OK/Enter on the highlighted button of the control bar. */
+    fun activateSelection() {
+        when {
+            selectedRow == 0 && selectedCol == 0 -> onClose()
+            selectedRow == 0 && selectedCol == 1 -> showShareDialog = true
+            selectedRow == 1 && hasCenterRow -> when (selectedCol) {
+                0 -> seekBy(-10_000L)
+                1 -> playerManager.togglePlayPause()
+                2 -> seekBy(10_000L)
+            }
+            selectedRow == bottomRow -> when (selectedCol) {
+                0 -> showChannelDrawer = true
+                1 -> openExternalPlayer()
+                2 -> showFitDialog = true
+                3 -> onClose()
+            }
+        }
+    }
+
     /** Next/previous episode, channel or movie in the current list. */
     fun switchRelative(delta: Int): Boolean {
-        val items = if (hasEpisodeQueue) {
-            episodeQueue.map { it.item }
-        } else {
-            channelList
-        }
+        val items = relativeItems
         val idx = items.indexOfFirst { it.id == activeItem.id }
         if (idx < 0) return false
         val target = idx + delta
@@ -248,18 +320,18 @@ fun FullscreenPlayerScreen(
             KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP ->
                 playerManager.pause()
             KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                if (activeItem.type != ItemType.LIVE) seekBy(10_000L)
+                if (!activeItem.isLiveContent) seekBy(10_000L)
             }
             KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                if (activeItem.type != ItemType.LIVE) seekBy(-10_000L)
+                if (!activeItem.isLiveContent) seekBy(-10_000L)
             }
             KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                if (!switchRelative(1) && activeItem.type != ItemType.LIVE) {
+                if (!switchRelative(1) && !activeItem.isLiveContent) {
                     seekBy(10_000L)
                 }
             }
             KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                if (!switchRelative(-1) && activeItem.type != ItemType.LIVE) {
+                if (!switchRelative(-1) && !activeItem.isLiveContent) {
                     seekBy(-10_000L)
                 }
             }
@@ -290,38 +362,50 @@ fun FullscreenPlayerScreen(
     // Auto record watch history periodically. Throttled so a 500 ms position
     // tick does not write SharedPreferences twice per second.
     LaunchedEffect(activeItem) {
-        if (activeItem.type != ItemType.LIVE) {
+        if (!activeItem.isLiveContent) {
             while (true) {
                 delay(3000)
+                val duration = playerManager.duration.value
                 if (duration > 0L) {
-                    repository.recordWatchHistory(activeItem, currentPos, duration)
+                    repository.recordWatchHistory(
+                        activeItem,
+                        playerManager.currentPosition.value,
+                        duration
+                    )
                 }
             }
         }
     }
 
-    // Auto hide controls after 4 seconds, but keep them while the channel
-    // drawer is open or the bar owns the D-pad focus.
-    LaunchedEffect(showControls, showChannelDrawer, barFocused) {
-        if (showControls && !showChannelDrawer && !barFocused) {
-            delay(4500)
+    // Auto hide controls after a few idle seconds. Every D-pad press inside
+    // the bar bumps controlsInteraction, so navigation never races the timer.
+    LaunchedEffect(showControls, showChannelDrawer, controlsInteraction) {
+        if (showControls && !showChannelDrawer) {
+            delay(6000)
             showControls = false
         }
     }
 
+    // The bar is driven by the container itself (index-based selection), so
+    // the root keeps the D-pad focus. The drawer keeps real Compose focus.
     LaunchedEffect(showControls, showChannelDrawer) {
         if (showControls && !showChannelDrawer) {
-            // AnimatedVisibility needs one frame before its child can take
-            // focus on a TV box.
-            delay(200)
-            runCatching { channelListFocusRequester.requestFocus() }
+            // Start on the safest action: Play/Pausa on VOD, channel list on
+            // live, so a stray OK does not leave the player.
+            selectedRow = if (hasCenterRow) 1 else bottomRow
+            selectedCol = if (hasCenterRow) 1 else 0
+            delay(80)
+            runCatching { rootFocusRequester.requestFocus() }
+        } else if (showChannelDrawer) {
+            delay(100)
+            runCatching { drawerFocusRequester.requestFocus() }
         }
     }
 
-    LaunchedEffect(showChannelDrawer) {
-        if (showChannelDrawer) {
-            delay(100)
-            runCatching { drawerFocusRequester.requestFocus() }
+    LaunchedEffect(hasCenterRow) {
+        if (selectedRow >= rowSizes.size) {
+            selectedRow = rowSizes.size - 1
+            selectedCol = 0
         }
     }
 
@@ -331,11 +415,10 @@ fun FullscreenPlayerScreen(
     // drop focus after the bar's exit animation.
     LaunchedEffect(showControls, showChannelDrawer) {
         if (!showControls && !showChannelDrawer) {
-            while (true) {
-                val focused = runCatching { rootFocusRequester.requestFocus() }.isSuccess
-                if (!focused) Log.d(IPTV_TAG, "root focus request failed")
-                delay(300)
-            }
+            // One delayed reaffirmation is enough after the exit animation;
+            // a permanent 300 ms loop kept waking the main thread forever.
+            delay(150)
+            runCatching { rootFocusRequester.requestFocus() }
         }
     }
 
@@ -383,6 +466,7 @@ fun FullscreenPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(rootFocusRequester)
+            .focusProperties { canFocus = !showChannelDrawer }
             .focusable()
             .pointerInput(showControls) {
                 detectTapGestures { showControls = !showControls }
@@ -390,92 +474,36 @@ fun FullscreenPlayerScreen(
             .onPreviewKeyEvent { keyEvent ->
                 val native = keyEvent.nativeKeyEvent
                 if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
-                Log.d(
-                    IPTV_TAG,
-                    "preview key=${native.keyCode} controls=$showControls " +
-                        "drawer=$showChannelDrawer focused=$barFocused"
-                )
-                if (showControls || showChannelDrawer) return@onPreviewKeyEvent false
+                // The drawer uses real Compose focus navigation.
+                if (showChannelDrawer) return@onPreviewKeyEvent false
                 val firstPress = native.repeatCount == 0
-                when (native.keyCode) {
-                    KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_TV_CONTENTS_MENU -> {
-                        if (firstPress) showControls = true
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
-                        if (firstPress) playerManager.togglePlayPause()
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
-                        if (firstPress) playerManager.play()
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
-                        if (firstPress) playerManager.pause()
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        if (activeItem.type != ItemType.LIVE) seekBy(10_000L)
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        if (activeItem.type != ItemType.LIVE) seekBy(-10_000L)
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                        if (!switchRelative(1) && activeItem.type != ItemType.LIVE) {
-                            seekBy(10_000L)
-                        }
-                        true
-                    }
-                    KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                        if (!switchRelative(-1) && activeItem.type != ItemType.LIVE) {
-                            seekBy(-10_000L)
-                        }
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (activeItem.type != ItemType.LIVE) {
-                            seekBy(-10_000L)
-                            true
-                        } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (activeItem.type != ItemType.LIVE) {
-                            seekBy(10_000L)
-                            true
-                        } else false
-                    }
-                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                        if (firstPress) playerManager.togglePlayPause()
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_UP -> {
-                        switchRelative(-1)
-                        showControls = true
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        switchRelative(1)
-                        showControls = true
-                        true
-                    }
-                    else -> false
-                }
-            }
-            .onKeyEvent { keyEvent ->
-                if (keyEvent.nativeKeyEvent.action == KeyEvent.ACTION_DOWN) {
-                    val firstPress = keyEvent.nativeKeyEvent.repeatCount == 0
-                    when (keyEvent.nativeKeyEvent.keyCode) {
+                if (showControls) {
+                    controlsInteraction++
+                    when (native.keyCode) {
                         KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_TV_CONTENTS_MENU -> {
-                            if (firstPress) {
-                                if (showChannelDrawer) {
-                                    showChannelDrawer = false
-                                    showControls = true
-                                } else {
-                                    showControls = !showControls
-                                }
-                            }
+                            if (firstPress) showControls = false
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            moveSelection(-1, 0)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            moveSelection(1, 0)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            moveSelection(0, -1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            moveSelection(0, 1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            if (firstPress) activateSelection()
                             true
                         }
                         KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
@@ -491,31 +519,67 @@ fun FullscreenPlayerScreen(
                             true
                         }
                         KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                            if (activeItem.type != ItemType.LIVE) seekBy(10_000L)
+                            if (!activeItem.isLiveContent) seekBy(10_000L)
                             true
                         }
                         KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                            if (activeItem.type != ItemType.LIVE) seekBy(-10_000L)
+                            if (!activeItem.isLiveContent) seekBy(-10_000L)
                             true
                         }
-                        // Next/Previous: next episode of the series, or the
-                        // next channel/movie of the current IPTV list.
                         KeyEvent.KEYCODE_MEDIA_NEXT -> {
-                            if (!switchRelative(1) && activeItem.type != ItemType.LIVE) {
+                            if (!switchRelative(1) && !activeItem.isLiveContent) {
                                 seekBy(10_000L)
                             }
                             true
                         }
                         KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
-                            if (!switchRelative(-1) && activeItem.type != ItemType.LIVE) {
+                            if (!switchRelative(-1) && !activeItem.isLiveContent) {
+                                seekBy(-10_000L)
+                            }
+                            true
+                        }
+                        else -> false
+                    }
+                } else {
+                    when (native.keyCode) {
+                        KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_TV_CONTENTS_MENU -> {
+                            if (firstPress) showControls = true
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                            if (firstPress) playerManager.togglePlayPause()
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                            if (firstPress) playerManager.play()
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PAUSE, KeyEvent.KEYCODE_MEDIA_STOP -> {
+                            if (firstPress) playerManager.pause()
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                            if (!activeItem.isLiveContent) seekBy(10_000L)
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                            if (!activeItem.isLiveContent) seekBy(-10_000L)
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_NEXT -> {
+                            if (!switchRelative(1) && !activeItem.isLiveContent) {
+                                seekBy(10_000L)
+                            }
+                            true
+                        }
+                        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> {
+                            if (!switchRelative(-1) && !activeItem.isLiveContent) {
                                 seekBy(-10_000L)
                             }
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            if (!showControls && !showChannelDrawer &&
-                                activeItem.type != ItemType.LIVE
-                            ) {
+                            if (!activeItem.isLiveContent) {
                                 seekBy(-10_000L)
                                 true
                             } else {
@@ -523,49 +587,35 @@ fun FullscreenPlayerScreen(
                             }
                         }
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            if (!showControls && !showChannelDrawer &&
-                                activeItem.type != ItemType.LIVE
-                            ) {
+                            if (!activeItem.isLiveContent) {
                                 seekBy(10_000L)
                                 true
                             } else {
                                 false
                             }
                         }
-                        KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
-                            // OK is play/pause while the bar is hidden, like the
-                            // remote's own media key. With the bar open the
-                            // focused button handles OK, so the menu stays
-                            // navigable. MENU still opens the bar.
-                            if (!showControls && !showChannelDrawer) {
-                                if (firstPress) playerManager.togglePlayPause()
-                                true
-                            } else {
-                                false
-                            }
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            if (firstPress) playerManager.togglePlayPause()
+                            true
                         }
                         KeyEvent.KEYCODE_DPAD_UP -> {
-                            if (showControls || showChannelDrawer) {
-                                // Let D-pad navigation reach the menu buttons.
-                                false
-                            } else {
-                                switchRelative(-1)
-                                showControls = true
-                                true
-                            }
+                            // Only live TV zaps with up/down. On movies and
+                            // series the arrows open the control bar so the
+                            // remote can navigate its buttons.
+                            if (activeItem.isLiveContent) switchRelative(-1)
+                            showControls = true
+                            true
                         }
                         KeyEvent.KEYCODE_DPAD_DOWN -> {
-                            if (showControls || showChannelDrawer) {
-                                false
-                            } else {
-                                switchRelative(1)
-                                showControls = true
-                                true
-                            }
+                            if (activeItem.isLiveContent) switchRelative(1)
+                            showControls = true
+                            true
                         }
                         else -> false
                     }
-                } else false
+                }
             }
             .testTag("fullscreen_player_container")
     ) {
@@ -601,7 +651,6 @@ fun FullscreenPlayerScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .onFocusChanged { barFocused = it.hasFocus }
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
@@ -620,18 +669,13 @@ fun FullscreenPlayerScreen(
                         .align(Alignment.TopStart),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(
-                        onClick = onClose,
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0x66000000))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.ArrowBack,
-                            contentDescription = "Volver",
-                            tint = Color.White
-                        )
-                    }
+                    PlayerMenuButton(
+                        icon = Icons.Default.ArrowBack,
+                        description = "Volver",
+                        selected = selectedRow == 0 && selectedCol == 0,
+                        primaryColor = primaryColor,
+                        onClick = onClose
+                    )
 
                     Spacer(modifier = Modifier.width(12.dp))
 
@@ -651,52 +695,50 @@ fun FullscreenPlayerScreen(
 
                     // Share the current video address, or hand it to an
                     // external player that starts its own fullscreen window.
-                    IconButton(
-                        onClick = { showShareDialog = true },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(Color(0x66000000))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = "Compartir video",
-                            tint = Color.White
-                        )
-                    }
+                    PlayerMenuButton(
+                        icon = Icons.Default.Share,
+                        description = "Compartir video",
+                        selected = selectedRow == 0 && selectedCol == 1,
+                        primaryColor = primaryColor,
+                        onClick = { showShareDialog = true }
+                    )
                 }
 
                 // Center Play/Pause & Rewind/Forward for VOD
-                if (activeItem.type != ItemType.LIVE) {
+                if (hasCenterRow) {
                     Row(
                         modifier = Modifier.align(Alignment.Center),
                         horizontalArrangement = Arrangement.spacedBy(24.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        IconButton(
-                            onClick = { playerManager.seekTo(maxOf(0L, currentPos - 10_000L)) },
-                            modifier = Modifier.size(48.dp).clip(CircleShape).background(Color(0x66000000))
-                        ) {
-                            Icon(Icons.Default.FastRewind, contentDescription = "Retroceder 10s", tint = Color.White)
-                        }
+                        PlayerMenuButton(
+                            icon = Icons.Default.FastRewind,
+                            description = "Retroceder 10s",
+                            selected = selectedRow == 1 && selectedCol == 0,
+                            primaryColor = primaryColor,
+                            onClick = { seekBy(-10_000L) },
+                            diameter = 50.dp
+                        )
 
-                        IconButton(
+                        PlayerMenuButton(
+                            icon = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                            description = "Play/Pausa",
+                            selected = selectedRow == 1 && selectedCol == 1,
+                            primaryColor = primaryColor,
                             onClick = { playerManager.togglePlayPause() },
-                            modifier = Modifier.size(64.dp).clip(CircleShape).background(primaryColor)
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                contentDescription = "Play/Pausa",
-                                tint = Color.Black,
-                                modifier = Modifier.size(36.dp)
-                            )
-                        }
+                            diameter = 64.dp,
+                            iconSize = 34.dp,
+                            filled = true
+                        )
 
-                        IconButton(
-                            onClick = { playerManager.seekTo(minOf(duration, currentPos + 10_000L)) },
-                            modifier = Modifier.size(48.dp).clip(CircleShape).background(Color(0x66000000))
-                        ) {
-                            Icon(Icons.Default.FastForward, contentDescription = "Adelantar 10s", tint = Color.White)
-                        }
+                        PlayerMenuButton(
+                            icon = Icons.Default.FastForward,
+                            description = "Adelantar 10s",
+                            selected = selectedRow == 1 && selectedCol == 2,
+                            primaryColor = primaryColor,
+                            onClick = { seekBy(10_000L) },
+                            diameter = 50.dp
+                        )
                     }
                 }
 
@@ -708,7 +750,7 @@ fun FullscreenPlayerScreen(
                         .padding(horizontal = 20.dp, vertical = 14.dp)
                 ) {
                     // Continuous Red line for Live or Slider for VOD
-                    if (activeItem.type == ItemType.LIVE) {
+                    if (activeItem.isLiveContent) {
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -716,17 +758,9 @@ fun FullscreenPlayerScreen(
                                 .background(Color(0xFFE50914), RoundedCornerShape(2.dp))
                         )
                     } else {
-                        Slider(
-                            value = if (duration > 0) currentPos.toFloat() / duration.toFloat() else 0f,
-                            onValueChange = { percent ->
-                                playerManager.seekTo((percent * duration).toLong())
-                            },
-                            colors = SliderDefaults.colors(
-                                thumbColor = primaryColor,
-                                activeTrackColor = primaryColor,
-                                inactiveTrackColor = Color(0x66FFFFFF)
-                            ),
-                            modifier = Modifier.fillMaxWidth().height(16.dp)
+                        PlaybackProgressBar(
+                            playerManager = playerManager,
+                            primaryColor = primaryColor
                         )
                     }
 
@@ -742,7 +776,7 @@ fun FullscreenPlayerScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.weight(1f, fill = false).padding(end = 8.dp)
                         ) {
-                            if (activeItem.type == ItemType.LIVE) {
+                            if (activeItem.isLiveContent) {
                                 Text(
                                     text = "• EN VIVO",
                                     color = Color(0xFFFF2A42),
@@ -761,63 +795,73 @@ fun FullscreenPlayerScreen(
                             )
                         }
 
-                        // Right: Horizontally scrollable action buttons
+                        // Right: action buttons (D-pad driven by the container)
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.horizontalScroll(rememberScrollState())
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = if (hasEpisodeQueue) "Lista de episodios" else "Lista de canales",
+                                text = if (isSeriesContent) "Lista de capítulos" else "Lista de canales",
                                 color = Color(0xFFC0CAD5),
                                 fontSize = 11.sp,
                                 modifier = Modifier
+                                    .focusProperties { canFocus = false }
                                     .clickable { showChannelDrawer = !showChannelDrawer }
                                     .padding(end = 4.dp)
                             )
 
-                            // Quick Channel List button with lime pill accent (Screenshot 2!)
-                            Box(
+                            // Quick Channel List button with lime pill accent
+                            PlayerMenuButton(
+                                icon = Icons.Default.FormatListBulleted,
+                                description = if (isSeriesContent) {
+                                    "Lista de capítulos"
+                                } else {
+                                    "Lista de canales"
+                                },
+                                selected = selectedRow == bottomRow && selectedCol == 0,
+                                primaryColor = primaryColor,
+                                onClick = { showChannelDrawer = true },
+                                diameter = 36.dp,
+                                iconSize = 18.dp,
+                                shape = RoundedCornerShape(6.dp),
+                                filled = showChannelDrawer
+                            )
+
+                            // Secondary player, right next to the channel list.
+                            Text(
+                                text = "Otra app",
+                                color = Color(0xFFC0CAD5),
+                                fontSize = 11.sp,
                                 modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(if (showChannelDrawer) primaryColor else primaryColor.copy(alpha = 0.9f))
-                                    .focusRequester(channelListFocusRequester)
-                                    .focusable()
-                                    .clickable { showChannelDrawer = !showChannelDrawer },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.FormatListBulleted,
-                                    contentDescription = if (hasEpisodeQueue) "Lista de episodios" else "Lista de canales",
-                                    tint = Color.Black,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                                    .focusProperties { canFocus = false }
+                                    .clickable { openExternalPlayer() }
+                                    .padding(end = 4.dp)
+                            )
+
+                            PlayerMenuButton(
+                                icon = Icons.Default.OpenInNew,
+                                description = "Abrir en otra app",
+                                selected = selectedRow == bottomRow && selectedCol == 1,
+                                primaryColor = primaryColor,
+                                onClick = { openExternalPlayer() },
+                                diameter = 36.dp,
+                                iconSize = 18.dp,
+                                shape = RoundedCornerShape(6.dp)
+                            )
 
                             // Sin barras negras: abre las opciones de detección
                             // y estirado/relleno del video.
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(
-                                        if (videoFitMode.isActive) {
-                                            primaryColor.copy(alpha = 0.22f)
-                                        } else {
-                                            Color(0xFF1E2833)
-                                        }
-                                    )
-                                    .clickable { showFitDialog = true },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AspectRatio,
-                                    contentDescription = "Sin barras negras: ${videoFitMode.label}",
-                                    tint = if (videoFitMode.isActive) primaryColor else Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                            PlayerMenuButton(
+                                icon = Icons.Default.AspectRatio,
+                                description = "Sin barras negras: ${videoFitMode.label}",
+                                selected = selectedRow == bottomRow && selectedCol == 2,
+                                primaryColor = primaryColor,
+                                onClick = { showFitDialog = true },
+                                diameter = 36.dp,
+                                iconSize = 18.dp,
+                                shape = RoundedCornerShape(6.dp),
+                                filled = videoFitMode.isActive
+                            )
 
                             // HD badge
                             Box(
@@ -835,21 +879,16 @@ fun FullscreenPlayerScreen(
                             }
 
                             // PIP / Fullscreen Icon
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(Color(0xFF1E2833))
-                                    .clickable { onClose() },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PictureInPicture,
-                                    contentDescription = "Modo Ventana",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                            PlayerMenuButton(
+                                icon = Icons.Default.PictureInPicture,
+                                description = "Cerrar pantalla completa",
+                                selected = selectedRow == bottomRow && selectedCol == 3,
+                                primaryColor = primaryColor,
+                                onClick = onClose,
+                                diameter = 36.dp,
+                                iconSize = 18.dp,
+                                shape = RoundedCornerShape(6.dp)
+                            )
                         }
                     }
                 }
@@ -901,8 +940,8 @@ fun FullscreenPlayerScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = if (hasEpisodeQueue) {
-                                "Episodios (${episodeQueue.size})"
+                            text = if (isSeriesContent) {
+                                "Capítulos (${episodeQueue.size})"
                             } else {
                                 "Canales (${channelList.size})"
                             },
@@ -966,7 +1005,7 @@ fun FullscreenPlayerScreen(
                                 }
                             }
                         } else {
-                            items(channelList) { ch ->
+                            items(channelList, key = { it.id }) { ch ->
                                 val isSelected = ch.id == activeItem.id
                                 Row(
                                     modifier = Modifier
@@ -1006,3 +1045,81 @@ fun FullscreenPlayerScreen(
 }
 
 private fun BorderStroke(dp: androidx.compose.ui.unit.Dp, color: Color) = androidx.compose.foundation.BorderStroke(dp, color)
+
+/**
+ * Isolated progress bar: the once-per-second position tick only recomposes
+ * this leaf instead of the controls overlay, the drawer and the video view.
+ */
+@Composable
+private fun PlaybackProgressBar(
+    playerManager: SmartPlayerManager,
+    primaryColor: Color
+) {
+    val currentPos by playerManager.currentPosition.collectAsState()
+    val duration by playerManager.duration.collectAsState()
+    Slider(
+        value = if (duration > 0L) currentPos.toFloat() / duration.toFloat() else 0f,
+        onValueChange = { percent ->
+            playerManager.seekTo((percent * duration).toLong())
+        },
+        colors = SliderDefaults.colors(
+            thumbColor = primaryColor,
+            activeTrackColor = primaryColor,
+            inactiveTrackColor = Color(0x66FFFFFF)
+        ),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(16.dp)
+    )
+}
+
+/**
+ * Menu button of the fullscreen control bar. The container owns the D-pad
+ * focus and the selection index, so these boxes are clickable for touch but
+ * never take focus themselves; [selected] draws the remote highlight.
+ */
+@Composable
+private fun PlayerMenuButton(
+    icon: ImageVector,
+    description: String,
+    selected: Boolean,
+    primaryColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    diameter: Dp = 44.dp,
+    iconSize: Dp = 22.dp,
+    shape: Shape = CircleShape,
+    filled: Boolean = false
+) {
+    Box(
+        modifier = modifier
+            .size(diameter)
+            .clip(shape)
+            .background(
+                when {
+                    selected -> primaryColor.copy(alpha = 0.26f)
+                    filled -> primaryColor
+                    else -> Color(0x66000000)
+                }
+            )
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) primaryColor else Color(0x33FFFFFF),
+                shape = shape
+            )
+            .focusProperties { canFocus = false }
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = description,
+            tint = when {
+                selected -> primaryColor
+                filled -> Color.Black
+                else -> Color.White
+            },
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}

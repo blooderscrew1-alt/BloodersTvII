@@ -1,5 +1,6 @@
 package com.example.data.network
 
+import okhttp3.ConnectionPool
 import okhttp3.Dns
 import okhttp3.OkHttpClient
 import java.io.IOException
@@ -16,6 +17,10 @@ import java.util.concurrent.TimeUnit
  */
 object HttpClients {
 
+    // One pool for every client: separate pools negotiated the same TLS
+    // connection up to four times per playlist refresh on slow boxes.
+    val connectionPool = ConnectionPool(8, 30, TimeUnit.SECONDS)
+
     private val ipv4FirstDns = object : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             val addresses = Dns.SYSTEM.lookup(hostname)
@@ -26,6 +31,7 @@ object HttpClients {
     private fun baseBuilder(): OkHttpClient.Builder =
         OkHttpClient.Builder()
             .dns(ipv4FirstDns)
+            .connectionPool(connectionPool)
             .retryOnConnectionFailure(true)
             .addInterceptor { chain ->
                 val request = chain.request()

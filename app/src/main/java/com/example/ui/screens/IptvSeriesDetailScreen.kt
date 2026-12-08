@@ -47,6 +47,7 @@ import coil.compose.AsyncImage
 import com.example.data.iptv.IptvEpisode
 import com.example.data.iptv.IptvSeries
 import com.example.data.model.PlaylistItem
+import com.example.ui.components.rememberSizedImageRequest
 
 @Composable
 fun IptvSeriesDetailScreen(
@@ -111,9 +112,10 @@ fun IptvSeriesDetailScreen(
                             .clip(RoundedCornerShape(9.dp))
                             .background(Color(0xFF172431))
                     ) {
-                        if (!series.posterUrl.isNullOrBlank()) {
+                        val posterRequest = rememberSizedImageRequest(series.posterUrl, 110.dp, 158.dp)
+                        if (posterRequest != null) {
                             AsyncImage(
-                                model = series.posterUrl,
+                                model = posterRequest,
                                 contentDescription = series.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -147,7 +149,7 @@ fun IptvSeriesDetailScreen(
             if (series.seasons.size > 1) {
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(series.seasons) { season ->
+                        items(series.seasons, key = { it }) { season ->
                             val selected = season == selectedSeason
                             val interaction = remember(season) { MutableInteractionSource() }
                             val focused by interaction.collectIsFocusedAsState()

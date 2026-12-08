@@ -61,12 +61,14 @@ import com.example.data.tmdbembed.TmdbEmbedSource
 import com.example.data.unlimplay.UnlimplayCatalogCache
 import com.example.data.vimeus.VimeusCatalogCache
 import com.example.data.vimeus.VimeusType
+import com.example.ui.components.IptvBadgeColor
 import com.example.ui.components.MovieMasterBadgeColor
 import com.example.ui.components.NsrPlayRow
 import com.example.ui.components.TmdbEmbedRow
 import com.example.ui.components.UnlimplayRow
 import com.example.ui.components.VimeusRow
 import com.example.ui.components.StandardPosterCard
+import com.example.ui.components.contentTypeBadgeColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -79,7 +81,7 @@ fun SeriesScreen(
     primaryColor: Color = Color(0xFFCCFF00),
     modifier: Modifier = Modifier
 ) {
-    val allItems by repository.items.collectAsState()
+    val allItems by repository.visibleItems.collectAsState()
     val history by repository.history.collectAsState()
     val watchedEpisodeIds by repository.watchedEpisodeIds.collectAsState()
     val isContentLoaded by repository.isContentLoaded.collectAsState()
@@ -286,7 +288,7 @@ fun SeriesScreen(
     val seriesByCategory = remember(seriesGroups) {
         seriesGroups.groupBy { it.category }
     }
-    val categories = seriesByCategory.keys.toList()
+    val categories = remember(seriesByCategory) { seriesByCategory.keys.toList() }
 
     LazyColumn(
         modifier = modifier
@@ -296,8 +298,8 @@ fun SeriesScreen(
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // Dynamic "Continuar viendo" grid replaces the old hero banner.
-        if (seriesHistory.isNotEmpty() || nsrSeriesHistory.isNotEmpty() ||
-            vimeusSeriesHistory.isNotEmpty() || unlimplaySeriesHistory.isNotEmpty()
+        if (isContentLoaded && (seriesHistory.isNotEmpty() || nsrSeriesHistory.isNotEmpty() ||
+                vimeusSeriesHistory.isNotEmpty() || unlimplaySeriesHistory.isNotEmpty())
         ) {
             item {
                 ContinueWatchingGrid(
@@ -313,7 +315,8 @@ fun SeriesScreen(
                                 name = entry.title,
                                 streamUrl = entry.streamUrl,
                                 logoUrl = entry.posterUrl,
-                                type = entry.type
+                                type = entry.type,
+                                isEmbed = entry.isEmbed
                             )
                         )
                     },
@@ -456,8 +459,10 @@ fun SeriesScreen(
                             title = group.title,
                             posterUrl = group.posterUrl,
                             subtitle = "${group.episodes.size} episodios",
-                            badge = "SERIE",
-                            badgeColor = primaryColor,
+                            badge = "IPTV",
+                            badgeColor = IptvBadgeColor,
+                            typeBadge = "SERIE",
+                            typeBadgeColor = contentTypeBadgeColor(ItemType.SERIES),
                             onClick = { selectedSeries = group },
                             primaryColor = primaryColor
                         )
@@ -495,8 +500,10 @@ fun SeriesScreen(
                                     title = group.title,
                                     posterUrl = group.posterUrl,
                                     subtitle = "${group.episodes.size} episodios",
-                                    badge = "SERIE",
-                                    badgeColor = primaryColor,
+                                    badge = "IPTV",
+                                    badgeColor = IptvBadgeColor,
+                                    typeBadge = "SERIE",
+                                    typeBadgeColor = contentTypeBadgeColor(ItemType.SERIES),
                                     onClick = { selectedSeries = group },
                                     primaryColor = primaryColor
                                 )

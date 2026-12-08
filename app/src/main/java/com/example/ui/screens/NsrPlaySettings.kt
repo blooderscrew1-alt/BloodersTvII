@@ -61,7 +61,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun NsrPlaySettingsContent(
     primaryColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false
 ) {
     val context = LocalContext.current
     val store = remember { NsrPlayConfigStore(context.applicationContext) }
@@ -86,12 +87,7 @@ fun NsrPlaySettingsContent(
         cursorColor = primaryColor
     )
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-        contentPadding = PaddingValues(bottom = 24.dp)
-    ) {
-        item {
+    val cards: @Composable () -> Unit = {
             SettingsCard(
                 title = "NSRPlay · Catálogo de películas y series",
                 subtitle = "Cambia la API Key y la URL del servicio sin tocar el código ni recompilar.",
@@ -308,9 +304,7 @@ fun NsrPlaySettingsContent(
                     }
                 }
             }
-        }
 
-        item {
             SettingsCard(
                 title = "Cómo funciona NSRPlay",
                 subtitle = "Qué se envía y qué se guarda en el teléfono.",
@@ -325,6 +319,21 @@ fun NsrPlaySettingsContent(
                     SettingsBullet(primaryColor, "Si publicas la app, usa un proxy propio: cualquier clave dentro de un APK se puede extraer.")
                 }
             }
+    }
+    if (embedded) {
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            cards()
+        }
+    } else {
+        LazyColumn(
+            modifier = modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(bottom = 24.dp)
+        ) {
+            item { cards() }
         }
     }
 }

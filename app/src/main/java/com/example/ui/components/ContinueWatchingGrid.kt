@@ -239,6 +239,14 @@ private fun ContinueWatchingCard(
     val remaining = (entry.durationMs - entry.positionMs).coerceAtLeast(0L)
     val provider = entry.providerLabel
     val isProvider = provider != null
+    // IPTV history has no external provider, but it still has a source badge.
+    val sourceLabel = provider ?: "IPTV"
+    val sourceColor = when (sourceLabel) {
+        "NSRPLAY" -> Color(0xFF00E5FF)
+        "VIMEUS" -> Color(0xFFFF9F1C)
+        "UNLIMPLAY" -> Color(0xFF9C6BFF)
+        else -> IptvBadgeColor
+    }
 
     Column(
         modifier = modifier
@@ -262,9 +270,12 @@ private fun ContinueWatchingCard(
                     )
                 )
         ) {
-            if (!entry.posterUrl.isNullOrBlank()) {
+            // Bounded to the largest card size used by the grid so history
+            // posters never keep full-resolution bitmaps in memory.
+            val posterRequest = rememberSizedImageRequest(entry.posterUrl, 170.dp, 96.dp)
+            if (posterRequest != null) {
                 AsyncImage(
-                    model = entry.posterUrl,
+                    model = posterRequest,
                     contentDescription = entry.title,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
@@ -297,26 +308,21 @@ private fun ContinueWatchingCard(
                     )
             )
 
+            // Source at the top, type at the bottom: two short labels.
             Box(
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(7.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(
-                        when (provider) {
-                            "NSRPLAY" -> Color(0xFF00E5FF)
-                            "VIMEUS" -> Color(0xFFFF9F1C)
-                            "UNLIMPLAY" -> Color(0xFF9C6BFF)
-                            else -> Color(0xCC000000)
-                        }
-                    )
+                    .background(sourceColor)
                     .padding(horizontal = 5.dp, vertical = 2.dp)
             ) {
                 Text(
-                    text = provider ?: if (entry.type == ItemType.SERIES) "SERIE" else "PELÍCULA",
-                    color = if (isProvider) Color.Black else Color(0xFFB8C6D3),
+                    text = sourceLabel,
+                    color = Color.Black,
                     fontSize = 7.sp,
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
 
@@ -334,6 +340,26 @@ private fun ContinueWatchingCard(
                     contentDescription = if (isProvider) "Abrir" else "Reanudar",
                     tint = Color.Black,
                     modifier = Modifier.size(19.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(
+                        start = 7.dp,
+                        bottom = if (percent != null) 7.dp else 5.dp
+                    )
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(contentTypeBadgeColor(entry.type))
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = contentTypeBadge(entry.type),
+                    color = Color.Black,
+                    fontSize = 7.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
                 )
             }
 

@@ -35,7 +35,44 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.model.ItemType
 import com.example.data.model.PlaylistItem
+
+/** Visible poster label: series, movies and live channels are always told apart. */
+fun contentTypeBadge(type: ItemType): String = when (type) {
+    ItemType.LIVE -> "EN VIVO"
+    ItemType.MOVIE -> "PELÍCULA"
+    ItemType.SERIES -> "SERIE"
+    ItemType.ADULT -> "ADULTO"
+}
+
+/** Uses the original kind for entries moved into the adult section. */
+fun contentTypeBadge(item: PlaylistItem): String = contentTypeBadge(item.contentKind)
+
+/** Colours make the type badge recognizable at a glance on every card. */
+fun contentTypeBadgeColor(type: ItemType): Color = when (type) {
+    ItemType.LIVE -> Color(0xFFFF3B30)
+    ItemType.MOVIE -> Color(0xFF00E5FF)
+    ItemType.SERIES -> Color(0xFFB343D6)
+    ItemType.ADULT -> Color(0xFFB343D6)
+}
+
+fun contentTypeBadgeColor(item: PlaylistItem): Color = contentTypeBadgeColor(item.contentKind)
+
+/** Colour for a short textual type label used in search and recommendation cards. */
+fun contentTypeLabelColor(label: String): Color = when {
+    label.contains("vivo", ignoreCase = true) ||
+        label.equals("Canal", ignoreCase = true) -> Color(0xFFFF3B30)
+    label.equals("Película", ignoreCase = true) -> Color(0xFF00E5FF)
+    label.equals("Serie", ignoreCase = true) ||
+        label.equals("Capítulo", ignoreCase = true) ||
+        label.equals("Anime", ignoreCase = true) ||
+        label.equals("Adulto", ignoreCase = true) -> Color(0xFFB343D6)
+    else -> Color(0xFF8F9DAA)
+}
+
+/** Badge colour for entries coming from the user's own IPTV playlists. */
+val IptvBadgeColor = Color(0xFF00E5FF)
 
 @Composable
 fun NumberedPosterCard(
@@ -43,6 +80,10 @@ fun NumberedPosterCard(
     rank: Int,
     onClick: () -> Unit,
     isWatched: Boolean = false,
+    badge: String? = null,
+    badgeColor: Color = Color(0xFFB343D6),
+    typeBadge: String? = null,
+    typeBadgeColor: Color = Color(0xFF00E5FF),
     primaryColor: Color = Color(0xFFCCFF00),
     modifier: Modifier = Modifier
 ) {
@@ -71,9 +112,10 @@ fun NumberedPosterCard(
             .clickable(interactionSource = interactionSource, indication = null, onClick = onClick)
             .testTag("ranked_poster_${rank}")
     ) {
-        // Poster image
+        // Poster image, decoded only at the size actually displayed.
+        val posterRequest = rememberSizedImageRequest(item.logoUrl, 135.dp, 190.dp)
         AsyncImage(
-            model = item.logoUrl,
+            model = posterRequest,
             contentDescription = item.name,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
@@ -94,6 +136,44 @@ fun NumberedPosterCard(
                     )
                 )
         )
+
+        badge?.let { label ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(badgeColor)
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = label,
+                    color = Color.Black,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
+        }
+
+        // Small type badge below the source badge, kept clear of the rank.
+        typeBadge?.let { label ->
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 6.dp, bottom = 26.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(typeBadgeColor)
+                    .padding(horizontal = 5.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = label,
+                    color = Color.Black,
+                    fontSize = 8.sp,
+                    fontWeight = FontWeight.Black,
+                    maxLines = 1
+                )
+            }
+        }
 
         // Giant Rank Number in bottom center / left
         Text(
@@ -148,6 +228,8 @@ fun StandardPosterCard(
     progressPercent: Float? = null,
     badge: String? = null,
     badgeColor: Color = Color(0xFF00E5FF),
+    typeBadge: String? = null,
+    typeBadgeColor: Color = Color(0xFF00E5FF),
     isWatched: Boolean = false,
     onClick: () -> Unit,
     primaryColor: Color = Color(0xFFCCFF00),
@@ -181,8 +263,9 @@ fun StandardPosterCard(
                 )
                 .background(Color(0xFF131B24))
         ) {
+            val posterRequest = rememberSizedImageRequest(posterUrl, 135.dp, 180.dp)
             AsyncImage(
-                model = posterUrl,
+                model = posterRequest,
                 contentDescription = title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
@@ -221,6 +304,29 @@ fun StandardPosterCard(
                         color = Color.Black,
                         fontSize = 8.sp,
                         fontWeight = FontWeight.Black
+                    )
+                }
+            }
+
+            // Small type badge (Serie / Capítulo / Película) under the source badge.
+            typeBadge?.let { label ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(
+                            start = 6.dp,
+                            bottom = if (progressPercent != null && progressPercent > 0f) 9.dp else 6.dp
+                        )
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(typeBadgeColor)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = label,
+                        color = Color.Black,
+                        fontSize = 8.sp,
+                        fontWeight = FontWeight.Black,
+                        maxLines = 1
                     )
                 }
             }

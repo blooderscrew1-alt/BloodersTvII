@@ -59,6 +59,7 @@ import com.example.data.unlimplay.UnlimplayRepository
 import com.example.data.unlimplay.UnlimplaySeason
 import com.example.data.unlimplay.UnlimplayType
 import com.example.data.webepisodes.WebEpisodeWatchStore
+import com.example.ui.components.rememberSizedImageRequest
 import com.example.webplayer.PlayerWebActivity
 import kotlinx.coroutines.launch
 
@@ -161,6 +162,10 @@ fun UnlimplayDetailScreen(
             )
             putExtra(PlayerWebActivity.EXTRA_TITLE, label)
             putExtra(PlayerWebActivity.EXTRA_REFERER, "https://unlimplay.com/")
+            putExtra(
+                PlayerWebActivity.EXTRA_IS_SERIES,
+                media.type != UnlimplayType.MOVIE
+            )
             putExtra(PlayerWebActivity.EXTRA_USE_IFRAME, true)
             if (queueUrls.isNotEmpty() && currentIndex >= 0) {
                 putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_URLS, queueUrls)
@@ -226,9 +231,10 @@ fun UnlimplayDetailScreen(
                             .clip(RoundedCornerShape(9.dp))
                             .background(Color(0xFF172431))
                     ) {
-                        if (!media.posterUrl.isNullOrBlank()) {
+                        val posterRequest = rememberSizedImageRequest(media.posterUrl, 115.dp, 165.dp)
+                        if (posterRequest != null) {
                             AsyncImage(
-                                model = media.posterUrl,
+                                model = posterRequest,
                                 contentDescription = media.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -321,7 +327,7 @@ fun UnlimplayDetailScreen(
             if (seasons.isNotEmpty()) {
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(seasons) { season ->
+                        items(seasons, key = { it.number }) { season ->
                             val selected = season.number == selectedSeason
                             val interaction = remember(season.number) { MutableInteractionSource() }
                             val focused by interaction.collectIsFocusedAsState()

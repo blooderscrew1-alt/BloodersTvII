@@ -34,7 +34,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.vimeus.VimeusCatalogUiState
 import com.example.data.vimeus.VimeusMedia
-import com.example.data.vimeus.VimeusType
 
 val VimeusBadgeColor = Color(0xFFFF9F1C)
 
@@ -135,13 +134,12 @@ fun VimeusRow(
                         StandardPosterCard(
                             title = media.title,
                             posterUrl = media.posterUrl,
-                            subtitle = when {
-                                media.type == VimeusType.MOVIE -> "Película"
-                                media.totalSeasons > 0 -> "${media.totalSeasons} temporadas"
-                                else -> "Serie"
-                            },
+                            subtitle = media.totalSeasons.takeIf { it > 0 }
+                                ?.let { "$it temporadas" },
                             badge = "VIMEUS",
                             badgeColor = VimeusBadgeColor,
+                            typeBadge = contentTypeBadge(media.type.section),
+                            typeBadgeColor = contentTypeBadgeColor(media.type.section),
                             isWatched = watchedKeys.contains(media.watchKey()),
                             onClick = { onItemClick(media) },
                             primaryColor = primaryColor

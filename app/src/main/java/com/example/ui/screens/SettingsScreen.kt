@@ -32,6 +32,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Button
@@ -50,6 +51,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -63,8 +65,16 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.BufferMode
 import com.example.data.model.ThemeAccent
+import com.example.data.player.ExternalPlayerManager
+import com.example.data.player.PlaybackTuning
 import com.example.data.player.SmartPlayerManager
 import com.example.data.repository.IptvRepository
+import com.example.data.tv.TvLauncherSync
+import com.example.data.tv.TvLauncherSyncOptions
+import com.example.ui.components.ExternalPlayerPickerDialog
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SettingsScreen(
@@ -84,12 +94,20 @@ fun SettingsScreen(
     val videoFitMode by repository.videoFitMode.collectAsState()
     val videoSources by repository.videoSources.collectAsState()
     val homeProvider by repository.homeProvider.collectAsState()
+    val externalPlayer by ExternalPlayerManager.selection(context).collectAsState()
+    val launcherSyncEnabled by repository.tvLauncherSyncEnabled.collectAsState()
+    val launcherLiveRowEnabled by repository.tvLauncherLiveRowEnabled.collectAsState()
+    val launcherFavoritesRowEnabled by repository.tvLauncherFavoritesRowEnabled.collectAsState()
 
     var cacheBytes by remember { mutableLongStateOf(SmartPlayerManager.getCacheSizeBytes(context)) }
     var newPinText by remember { mutableStateOf("") }
     var pinFeedback by remember { mutableStateOf<String?>(null) }
+    var launcherFeedback by remember { mutableStateOf<String?>(null) }
+    var externalPickerManual by remember { mutableStateOf<Boolean?>(null) }
+    val settingsScope = rememberCoroutineScope()
 
     var selectedSection by rememberSaveable { mutableIntStateOf(0) }
+    val playbackSummary = remember(context) { PlaybackTuning.summary(context) }
 
     Box(
         modifier = modifier
@@ -244,6 +262,14 @@ fun SettingsScreen(
                     }
 
                     Spacer(modifier = Modifier.height(4.dp))
+
+                    // Hardware capability report: explains why 4K is capped on
+                    // some boxes instead of looking like the app is broken.
+                    Text(
+                        text = playbackSummary,
+                        color = Color(0xFF8F9DAA),
+                        fontSize = 10.sp
+                    )
 
                     // Cache size indicator & Clear button
                     Row(
@@ -456,6 +482,81 @@ fun SettingsScreen(
 
         item {
             SettingsCard(
+                title = "Reproductor externo secundario",
+                subtitle = "Elige la app con la que se abrirán canales, películas y series desde «Otra app».",
+                icon = Icons.Default.PlayArrow,
+                primaryColor = primaryColor
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val selectedLabel = when {
+                        externalPlayer == null -> "Preguntar siempre"
+                        externalPlayer!!.manualOnly ->
+                            "${externalPlayer!!.label} · solo al pulsar «Otra app»"
+                        else -> "${externalPlayer!!.label} · automático"
+                    }
+                    Text(
+                        text = "Seleccionado: $selectedLabel",
+                        color = Color.White,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Automático abre esa app también cuando el reproductor falla. " +
+                            "Manualmente solo la abre al pulsar «Otra app» en pantalla completa.",
+                        color = Color(0xFF8F9DAA),
+                        fontSize = 10.sp
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val autoActive = externalPlayer != null && !externalPlayer!!.manualOnly
+                        val manualActive = externalPlayer?.manualOnly == true
+                        Button(
+                            onClick = { externalPickerManual = false },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (autoActive) primaryColor else Color(0xFF1E2833),
+                                contentColor = if (autoActive) Color.Black else Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1.2f)
+                        ) {
+                            Text("Elegir reproductor", fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { externalPickerManual = true },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (manualActive) primaryColor else Color(0xFF1E2833),
+                                contentColor = if (manualActive) Color.Black else Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Manualmente", fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                        }
+                        Button(
+                            onClick = { ExternalPlayerManager.clear(context) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (externalPlayer == null) primaryColor else Color(0xFF1E2833),
+                                contentColor = if (externalPlayer == null) Color.Black else Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Preguntar siempre", fontSize = 9.sp)
+                        }
+                    }
+                    Text(
+                        text = "Si un canal muestra «Error de fuente», pulsa «Otra app» en el reproductor.",
+                        color = Color(0xFF6F8494),
+                        fontSize = 10.sp
+                    )
+                }
+            }
+        }
+
+        item {
+            SettingsCard(
                 title = "Fix Ambilight / Captura de Pantalla (ESP32 / LEDs)",
                 subtitle = "Permite que Hyperion, Ambilight ESP32, Hue Stream y apps de captura lean la imagen del video sin pantalla negra.",
                 icon = Icons.Default.Tv,
@@ -525,95 +626,171 @@ fun SettingsScreen(
 
         item {
             SettingsCard(
-                title = "Fuente principal",
-                subtitle = "Servicio que aparece en las pestaÃ±as PelÃ­culas y Series.",
+                title = "Sincronización con launcher de TV",
+                subtitle = "Muestra Seguir viendo, sugerencias basadas en tu historial, canales y canales favoritos en la pantalla de inicio de Android TV.",
                 icon = Icons.Default.Tv,
                 primaryColor = primaryColor
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        "tukiplay" to "TukiPlay",
-                        "moviemaster" to "MovieMaster",
-                        "nsr" to "NSRPlay",
-                        "vimeus" to "Vimeus",
-                        "unlimplay" to "Unlimplay",
-                        "none" to "Ninguna"
-                    ).forEach { (value, label) ->
-                        val selected = homeProvider == value
-                        Button(
-                            onClick = { repository.setHomeProvider(value) },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (selected) primaryColor else Color(0xFF1E2833),
-                                contentColor = if (selected) Color.Black else Color.White
-                            ),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-            }
-        }
-
-        item {
-            SettingsCard(
-                title = "Fuentes de video",
-                subtitle = "Activa, desactiva o cambia el orden en que aparecen los resultados.",
-                icon = Icons.Default.Tv,
-                primaryColor = primaryColor
-            ) {
-                Column {
-                    videoSources.forEachIndexed { index, source ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = when (source.id) {
-                                    "nsr" -> "NSRPlay"
-                                    "vimeus" -> "Vimeus"
-                                    "unlimplay" -> "Unlimplay"
-                                    "facilitoplay" -> "FacilitoPlay"
-                                    "moviemaster" -> "MovieMaster"
-                                    "tukiplay" -> "TukiPlay"
-                                    else -> source.id
+                                text = if (launcherSyncEnabled) {
+                                    "Sincronización activada"
+                                } else {
+                                    "Sincronización desactivada"
                                 },
                                 color = Color.White,
                                 fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.weight(1f)
+                                fontWeight = FontWeight.Bold
                             )
-                            TextButton(
-                                onClick = { repository.moveVideoSource(source.id, -1) },
-                                enabled = index > 0,
-                                contentPadding = PaddingValues(horizontal = 4.dp)
-                            ) {
-                                Text("Subir", color = if (index > 0) primaryColor else Color(0xFF4A5A68), fontSize = 9.sp)
-                            }
-                            TextButton(
-                                onClick = { repository.moveVideoSource(source.id, 1) },
-                                enabled = index < videoSources.lastIndex,
-                                contentPadding = PaddingValues(horizontal = 4.dp)
-                            ) {
-                                Text(
-                                    "Bajar",
-                                    color = if (index < videoSources.lastIndex) primaryColor
-                                    else Color(0xFF4A5A68),
-                                    fontSize = 9.sp
-                                )
-                            }
-                            Switch(
-                                checked = source.enabled,
-                                onCheckedChange = {
-                                    repository.setVideoSourceEnabled(source.id, it)
-                                },
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.Black,
-                                    checkedTrackColor = primaryColor
-                                )
+                            Text(
+                                text = "Publica «Seguir viendo», las películas y series que ya empezaste, y tus canales. El launcher puede pedir activarlas en «Personalizar canales».",
+                                color = Color(0xFF8F9DAA),
+                                fontSize = 10.sp
                             )
                         }
+                        Switch(
+                            checked = launcherSyncEnabled,
+                            onCheckedChange = { repository.setTvLauncherSyncEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = primaryColor
+                            )
+                        )
                     }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Fila de canales de TV",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Añade una segunda fila con los canales en vivo más recientes.",
+                                color = Color(0xFF8F9DAA),
+                                fontSize = 10.sp
+                            )
+                        }
+                        Switch(
+                            checked = launcherLiveRowEnabled,
+                            enabled = launcherSyncEnabled,
+                            onCheckedChange = { repository.setTvLauncherLiveRowEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = primaryColor
+                            )
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Fila de canales favoritos",
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Muestra en el launcher los canales de TV que marcaste con el corazón.",
+                                color = Color(0xFF8F9DAA),
+                                fontSize = 10.sp
+                            )
+                        }
+                        Switch(
+                            checked = launcherFavoritesRowEnabled,
+                            enabled = launcherSyncEnabled,
+                            onCheckedChange = { repository.setTvLauncherFavoritesRowEnabled(it) },
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.Black,
+                                checkedTrackColor = primaryColor
+                            )
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                settingsScope.launch(Dispatchers.IO) {
+                                    val result = TvLauncherSync.sync(
+                                        context = context.applicationContext,
+                                        history = repository.history.value,
+                                        items = repository.visibleItems.value,
+                                        favorites = repository.favorites.value,
+                                        options = TvLauncherSyncOptions(
+                                            enabled = launcherSyncEnabled,
+                                            liveRowEnabled = launcherLiveRowEnabled,
+                                            favoritesRowEnabled = launcherFavoritesRowEnabled
+                                        ),
+                                        webHistory = com.example.data.tv.TvWebHistory.entries(
+                                            repository.vimeusHistory.value,
+                                            repository.unlimplayHistory.value
+                                        ),
+                                        forceChannelRequest = true
+                                    )
+                                    val text = if (result.supported) {
+                                        "${result.message ?: "Launcher actualizado"} · " +
+                                            "${result.watchNextCount} seguir viendo, " +
+                                            "${result.recommendationCount} sugerencias, " +
+                                            "${result.liveCount} canales, " +
+                                            "${result.favoritesCount} favoritos" +
+                                            "\nSi las filas no aparecen, actívalas en " +
+                                            "«Personalizar canales» del launcher."
+                                    } else {
+                                        result.message ?: "Android TV no disponible"
+                                    }
+                                    withContext(Dispatchers.Main) { launcherFeedback = text }
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = primaryColor,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("Sincronizar ahora", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                        if (launcherLiveRowEnabled) {
+                            Button(
+                                onClick = {
+                                    settingsScope.launch(Dispatchers.IO) {
+                                        val ok = TvLauncherSync.requestLiveRowBrowsable(context)
+                                        withContext(Dispatchers.Main) {
+                                            launcherFeedback = if (ok) {
+                                                "Fila de canales solicitada al launcher"
+                                            } else {
+                                                "El launcher no aceptó la fila de canales"
+                                            }
+                                        }
+                                    }
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = Color(0xFF1E2833),
+                                    contentColor = Color.White
+                                ),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text("Añadir fila", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                    launcherFeedback?.let {
+                        Text(text = it, color = Color(0xFF8F9DAA), fontSize = 10.sp)
+                    }
+                    Text(
+                        text = "Disponible en Android TV con API 26 o superior. Otros dispositivos no se modifican.",
+                        color = Color(0xFF6F8494),
+                        fontSize = 10.sp
+                    )
                 }
             }
         }
@@ -645,21 +822,12 @@ fun SettingsScreen(
         }
                 }
             } else if (selectedSection == 1) {
-                NsrPlaySettingsContent(
+                AllVideoSourcesSettingsContent(
+                    repository = repository,
                     primaryColor = primaryColor,
                     modifier = Modifier.fillMaxSize()
                 )
             } else if (selectedSection == 2) {
-                VimeusSettingsContent(
-                    primaryColor = primaryColor,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else if (selectedSection == 3) {
-                UnlimplaySettingsContent(
-                    primaryColor = primaryColor,
-                    modifier = Modifier.fillMaxSize()
-                )
-            } else if (selectedSection == 4) {
                 ExtensionsSettingsContent(
                     primaryColor = primaryColor,
                     modifier = Modifier.fillMaxSize()
@@ -671,6 +839,15 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             }
+        }
+
+        externalPickerManual?.let { manualMode ->
+            ExternalPlayerPickerDialog(
+                context = context,
+                primaryColor = primaryColor,
+                manualOnly = manualMode,
+                onDismiss = { externalPickerManual = null }
+            )
         }
     }
 }
@@ -689,7 +866,12 @@ private fun SettingsSectionTabs(
             .background(Color(0xFF101A24))
             .padding(3.dp)
     ) {
-        listOf("General", "NSRPlay", "Vimeus", "Unlimplay", "Extensiones", "Respaldo").forEachIndexed { index, label ->
+        listOf(
+            "General",
+            "Fuentes de video",
+            "Extensiones",
+            "Respaldo"
+        ).forEachIndexed { index, label ->
             val isSelected = selected == index
             val tabInteraction = remember(index) { MutableInteractionSource() }
             val isTabFocused by tabInteraction.collectIsFocusedAsState()
@@ -718,11 +900,9 @@ private fun SettingsSectionTabs(
                     .testTag(
                         when (index) {
                             0 -> "settings_tab_general"
-                            1 -> "settings_tab_nsrplay"
-                            2 -> "settings_tab_vimeus"
-                            3 -> "settings_tab_unlimplay"
-                            4 -> "settings_tab_extensions"
-                            else -> "settings_tab_backup"
+                             1 -> "settings_tab_video_sources"
+                             2 -> "settings_tab_extensions"
+                             else -> "settings_tab_backup"
                         }
                     ),
                 contentAlignment = Alignment.Center
@@ -805,4 +985,136 @@ fun RemoteShortcutRow(key: String, action: String) {
     }
 }
 
+@Composable
+private fun AllVideoSourcesSettingsContent(
+    repository: IptvRepository,
+    primaryColor: Color,
+    modifier: Modifier = Modifier
+) {
+    val videoSources by repository.videoSources.collectAsState()
+    val homeProvider by repository.homeProvider.collectAsState()
 
+    LazyColumn(
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
+        contentPadding = PaddingValues(bottom = 24.dp)
+    ) {
+        item {
+            SettingsCard(
+                title = "Fuentes de video",
+                subtitle = "Activa, desactiva o cambia el orden en que aparecen los resultados.",
+                icon = Icons.Default.Tv,
+                primaryColor = primaryColor
+            ) {
+                Column {
+                    videoSources.forEachIndexed { index, source ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = when (source.id) {
+                                    "nsr" -> "NSRPlay"
+                                    "vimeus" -> "Vimeus"
+                                    "unlimplay" -> "Unlimplay"
+                                    "facilitoplay" -> "FacilitoPlay"
+                                    "moviemaster" -> "MovieMaster"
+                                    "tukiplay" -> "TukiPlay"
+                                    else -> source.id
+                                },
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = { repository.moveVideoSource(source.id, -1) },
+                                enabled = index > 0,
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) {
+                                Text("Subir", color = if (index > 0) primaryColor else Color(0xFF4A5A68), fontSize = 9.sp)
+                            }
+                            TextButton(
+                                onClick = { repository.moveVideoSource(source.id, 1) },
+                                enabled = index < videoSources.lastIndex,
+                                contentPadding = PaddingValues(horizontal = 4.dp)
+                            ) {
+                                Text(
+                                    "Bajar",
+                                    color = if (index < videoSources.lastIndex) primaryColor
+                                    else Color(0xFF4A5A68),
+                                    fontSize = 9.sp
+                                )
+                            }
+                            Switch(
+                                checked = source.enabled,
+                                onCheckedChange = {
+                                    repository.setVideoSourceEnabled(source.id, it)
+                                },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = Color.Black,
+                                    checkedTrackColor = primaryColor
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        item {
+            SettingsCard(
+                title = "Fuente principal",
+                subtitle = "Servicio que aparece en las pestañas Películas y Series.",
+                icon = Icons.Default.Tv,
+                primaryColor = primaryColor
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(
+                        "tukiplay" to "TukiPlay",
+                        "moviemaster" to "MovieMaster",
+                        "vimeus" to "Vimeus",
+                        "unlimplay" to "Unlimplay",
+                        "none" to "Ninguna",
+                        "nsr" to "NSRPlay"
+                    ).forEach { (value, label) ->
+                        val selected = homeProvider == value
+                        Button(
+                            onClick = { repository.setHomeProvider(value) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (selected) primaryColor else Color(0xFF1E2833),
+                                contentColor = if (selected) Color.Black else Color.White
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(label, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        item { ProviderSectionLabel("Vimeus", primaryColor) }
+        item { VimeusSettingsContent(primaryColor = primaryColor, embedded = true) }
+
+        item { ProviderSectionLabel("Unlimplay", primaryColor) }
+        item { UnlimplaySettingsContent(primaryColor = primaryColor, embedded = true) }
+
+        item { ProviderSectionLabel("Fuentes adicionales · FacilitoPlay, MovieMaster y TukiPlay", primaryColor) }
+        item { TmdbEmbedSourcesSettingsContent(primaryColor = primaryColor, embedded = true) }
+
+        item { ProviderSectionLabel("NSRPlay", primaryColor) }
+        item { NsrPlaySettingsContent(primaryColor = primaryColor, embedded = true) }
+    }
+}
+
+@Composable
+private fun ProviderSectionLabel(text: String, primaryColor: Color) {
+    Text(
+        text = text,
+        color = primaryColor,
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Bold,
+        modifier = Modifier.padding(top = 6.dp)
+    )
+}

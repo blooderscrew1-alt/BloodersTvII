@@ -438,11 +438,13 @@ class VimeusRepository(context: Context) {
 
     private fun normalize(value: String): String =
         Normalizer.normalize(value, Normalizer.Form.NFD)
-            .replace(Regex("\\p{M}+"), "")
+            .replace(COMBINING_MARKS, "")
             .lowercase(Locale.ROOT)
 
     companion object {
         private const val EPISODE_CACHE_TTL_MS = 5 * 60 * 1000L
+        // Recompiling this for every candidate title made long result lists slow.
+        private val COMBINING_MARKS = Regex("\\p{M}+")
         private val episodeCache = mutableMapOf<String, Pair<Long, List<VimeusEpisode>>>()
     }
 }

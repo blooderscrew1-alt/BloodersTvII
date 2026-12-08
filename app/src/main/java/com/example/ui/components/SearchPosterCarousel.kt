@@ -67,7 +67,12 @@ data class SearchPosterItem(
     val posterUrl: String?,
     val typeLabel: String,
     val subtitle: String? = null,
-    val isWatched: Boolean = false
+    val isWatched: Boolean = false,
+    /** Provider/source shown as a small badge at the top of the poster. */
+    val sourceLabel: String? = null,
+    val sourceColor: Color = Color(0xFF00E5FF),
+    /** Colour of the small type badge shown at the bottom of the poster. */
+    val typeColor: Color = Color(0xFF00E5FF)
 )
 
 /**
@@ -122,6 +127,13 @@ fun SearchPosterCarousel(
                 }
             }
             val interactionSource = remember(page) { MutableInteractionSource() }
+            // Same bounded request for the poster and its reflection: one
+            // decode/cached bitmap instead of two full-resolution images.
+            val posterRequest = rememberSizedImageRequest(
+                url = items[page].posterUrl,
+                width = cardWidth,
+                height = cardHeight
+            )
             val isFocused by interactionSource.collectIsFocusedAsState()
             val focusGlow by animateFloatAsState(
                 targetValue = if (isFocused) 1f else 0f,
@@ -225,7 +237,7 @@ fun SearchPosterCarousel(
                 ) {
                     if (!items[page].posterUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = items[page].posterUrl,
+                            model = posterRequest,
                             contentDescription = items[page].title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
@@ -258,10 +270,32 @@ fun SearchPosterCarousel(
                             )
                     )
 
+                    // Source (IPTV, NSRPlay, ...) at the top-left of the poster.
+                    items[page].sourceLabel?.let { source ->
+                        if (source.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(7.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(items[page].sourceColor)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = source.uppercase(),
+                                    color = Color.Black,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+
                     if (items[page].isWatched) {
                         Box(
                             modifier = Modifier
-                                .align(Alignment.TopStart)
+                                .align(Alignment.TopEnd)
                                 .padding(7.dp)
                                 .clip(RoundedCornerShape(4.dp))
                                 .background(accentColor)
@@ -281,6 +315,25 @@ fun SearchPosterCarousel(
                             .align(Alignment.BottomStart)
                             .padding(9.dp)
                     ) {
+                        // Type (Película / Serie / Capítulo / En vivo) sits
+                        // below the source badge, right above the title.
+                        if (items[page].typeLabel.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(items[page].typeColor)
+                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = items[page].typeLabel,
+                                    color = Color.Black,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Black,
+                                    maxLines = 1
+                                )
+                            }
+                            Spacer(modifier = Modifier.height(3.dp))
+                        }
                         Text(
                             text = items[page].title,
                             color = Color.White,
@@ -289,15 +342,17 @@ fun SearchPosterCarousel(
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = listOfNotNull(items[page].typeLabel, items[page].subtitle)
-                                .joinToString(" · "),
-                            color = Color(0xFFB8C6D3),
-                            fontSize = 8.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        val subtitle = items[page].subtitle
+                        if (!subtitle.isNullOrBlank()) {
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = subtitle,
+                                color = Color(0xFFB8C6D3),
+                                fontSize = 8.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
 
@@ -310,7 +365,7 @@ fun SearchPosterCarousel(
                 ) {
                     if (near && !items[page].posterUrl.isNullOrBlank()) {
                         AsyncImage(
-                            model = items[page].posterUrl,
+                            model = posterRequest,
                             contentDescription = null,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier

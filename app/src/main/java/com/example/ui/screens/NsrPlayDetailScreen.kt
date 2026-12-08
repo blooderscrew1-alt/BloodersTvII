@@ -89,6 +89,7 @@ import com.example.data.nsrplay.NsrServer
 import com.example.data.unlimplay.UnlimplayRepository
 import com.example.data.unlimplay.UnlimplayType
 import com.example.data.webepisodes.WebEpisodeWatchStore
+import com.example.ui.components.rememberSizedImageRequest
 import com.example.webplayer.PlayerWebActivity
 import kotlinx.coroutines.launch
 
@@ -240,6 +241,10 @@ fun NsrPlayDetailScreen(
                     putExtra(PlayerWebActivity.EXTRA_URL, url)
                     putExtra(PlayerWebActivity.EXTRA_TITLE, label)
                     putExtra(PlayerWebActivity.EXTRA_REFERER, "https://nsrplay.space/")
+                    putExtra(
+                        PlayerWebActivity.EXTRA_IS_SERIES,
+                        item.type == NsrMediaType.SERIES
+                    )
                     if (queueUrls.isNotEmpty() && currentIndex >= 0) {
                         putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_URLS, queueUrls)
                         putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_TITLES, queueTitles)
@@ -342,9 +347,10 @@ fun NsrPlayDetailScreen(
                                 .clip(RoundedCornerShape(9.dp))
                                 .background(Color(0xFF131B24)),
                         ) {
-                            if (info.posterOrNull != null) {
+                            val posterRequest = rememberSizedImageRequest(info.posterOrNull, 104.dp, 156.dp)
+                            if (posterRequest != null) {
                                 AsyncImage(
-                                    model = info.posterOrNull,
+                                    model = posterRequest,
                                     contentDescription = info.title,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.fillMaxSize()
@@ -485,7 +491,7 @@ fun NsrPlayDetailScreen(
                     } else {
                         item {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(info.seasons) { season ->
+                                items(info.seasons, key = { it.number }) { season ->
                                     GenreChip(
                                         label = season.name,
                                         selected = selectedSeasonNumber == season.number,
@@ -511,7 +517,10 @@ fun NsrPlayDetailScreen(
                             )
                         }
 
-                        items(season?.episodes ?: emptyList()) { episode ->
+                        items(
+                            season?.episodes ?: emptyList(),
+                            key = { "${it.season}:${it.number}" }
+                        ) { episode ->
                             NsrEpisodeRow(
                                 episode = episode,
                                 selected = false,

@@ -6,10 +6,14 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -19,14 +23,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.data.player.ExternalPlayerManager
 import com.example.data.player.SmartPlayerManager
 
 @OptIn(UnstableApi::class)
@@ -41,9 +49,15 @@ fun VideoPlayerView(
     val isBuffering by playerManager.isBuffering.collectAsState()
     val errorMessage by playerManager.errorMessage.collectAsState()
     val isMp2Audio by playerManager.mp2Audio.collectAsState()
+    val streamUrl by playerManager.streamUrl.collectAsState()
+    val streamTitle by playerManager.streamTitle.collectAsState()
 
-    val ambilightFix = context.getSharedPreferences("blooders_tv_prefs", 0)
-        .getBoolean("ambilight_fix", false)
+    // Reading SharedPreferences inside composition performed disk I/O on every
+    // recomposition (up to once per second in the fullscreen player).
+    val ambilightFix = remember(context) {
+        context.getSharedPreferences("blooders_tv_prefs", 0)
+            .getBoolean("ambilight_fix", false)
+    }
     val playerView = remember(ambilightFix, showNativeControls) {
         val view = if (ambilightFix) {
             LayoutInflater.from(context)
@@ -66,9 +80,14 @@ fun VideoPlayerView(
         }
     }
 
-    DisposableEffect(resizeMode) {
+    DisposableEffect(playerView, resizeMode) {
         playerView.setResizeMode(resizeMode)
-        onDispose { }
+        playerView.player = playerManager.getPlayer()
+        onDispose {
+            // Detach the surface so the decoder is released when this player
+            // view leaves the composition (tab change / navigation).
+            playerView.player = null
+        }
     }
 
     Box(modifier = modifier.background(Color.Black)) {
@@ -79,7 +98,7 @@ fun VideoPlayerView(
 
         if (isMp2Audio) {
             Text(
-                text = "Audio MP2 · pantalla completa abre VLC",
+                text = "Audio MP2 · usa «Otra app» para escucharlo",
                 color = Color(0xFFFFD54F),
                 fontSize = 10.sp,
                 modifier = Modifier
@@ -113,11 +132,38 @@ fun VideoPlayerView(
                     .padding(16.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = errorMessage ?: "Error de transmisión",
-                    color = Color(0xFFFF5252),
-                    fontSize = 13.sp
-                )
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = errorMessage ?: "Error de transmisión",
+                        color = Color(0xFFFF5252),
+                        fontSize = 13.sp
+                    )
+                    if (!streamUrl.isNullOrBlank()) {
+                        Text(
+                            text = "Abrir en otra app",
+                            color = Color(0xFFCCFF00),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color(0xCC1B2836))
+                                .focusProperties { canFocus = false }
+                                .clickable {
+                                    playerManager.pause()
+                                    ExternalPlayerManager.open(
+                                        context,
+                                        streamUrl!!,
+                                        streamTitle ?: "Video",
+                                        manual = true
+                                    )
+                                }
+                                .padding(horizontal = 14.dp, vertical = 8.dp)
+                        )
+                    }
+                }
             }
         }
     }

@@ -8,6 +8,8 @@ import com.example.data.nsrplay.NsrMedia
 import com.example.data.nsrplay.NsrMediaType
 import com.example.data.nsrplay.watchKey
 import com.example.data.repository.IptvRepository
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -19,6 +21,13 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [36])
 class WatchedContentTest {
+
+    // The repository loads settings from disk asynchronously so the first
+    // Compose frame is not blocked on low-end devices. Tests that inspect a
+    // freshly created repository must wait for that load to finish.
+    private fun waitForLoad(repository: IptvRepository) {
+        runBlocking { repository.isContentLoaded.first { it } }
+    }
 
     private fun media() = NsrMedia(
         id = "better-call-saul",
@@ -219,6 +228,7 @@ class WatchedContentTest {
         assertTrue(repository.adultUnlocked.value)
 
         val freshSession = IptvRepository(context)
+        waitForLoad(freshSession)
         assertFalse(freshSession.adultUnlocked.value)
     }
 
@@ -239,6 +249,7 @@ class WatchedContentTest {
         assertEquals("live-42", repository.lastTvChannelId)
         assertEquals("Deportes", repository.lastTvCategory)
         val reloaded = IptvRepository(context)
+        waitForLoad(reloaded)
         assertEquals("live-42", reloaded.lastTvChannelId)
         assertEquals("Deportes", reloaded.lastTvCategory)
     }
@@ -251,6 +262,7 @@ class WatchedContentTest {
 
         assertEquals(0.8f, repository.searchPosterScale.value, 0.001f)
         val reloaded = IptvRepository(context)
+        waitForLoad(reloaded)
         assertEquals(0.8f, reloaded.searchPosterScale.value, 0.001f)
     }
 

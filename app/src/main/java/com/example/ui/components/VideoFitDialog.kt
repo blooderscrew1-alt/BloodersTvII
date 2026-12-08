@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
@@ -23,12 +24,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -51,6 +56,7 @@ fun VideoFitDialog(
     videoDetected: Boolean = false
 ) {
     val focusRequester = remember { FocusRequester() }
+    var focusedMode by remember { mutableStateOf<VideoFitMode?>(null) }
     LaunchedEffect(Unit) {
         runCatching { focusRequester.requestFocus() }
     }
@@ -110,10 +116,17 @@ fun VideoFitDialog(
                                 if (selected) primaryColor.copy(alpha = 0.14f)
                                 else Color.Transparent
                             )
+                            .border(
+                                width = if (focusedMode == mode) 2.dp else 1.dp,
+                                color = if (focusedMode == mode) primaryColor
+                                else Color.Transparent,
+                                shape = RoundedCornerShape(9.dp)
+                            )
                             .then(
                                 if (selected) Modifier.focusRequester(focusRequester)
                                 else Modifier
                             )
+                            .onFocusChanged { if (it.isFocused) focusedMode = mode }
                             .clickable { onSelect(mode) }
                             .focusable()
                             .padding(horizontal = 8.dp, vertical = 7.dp),

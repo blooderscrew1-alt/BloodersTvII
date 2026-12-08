@@ -57,7 +57,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun UnlimplaySettingsContent(
     primaryColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false
 ) {
     val context = LocalContext.current
     val store = remember { UnlimplayConfigStore(context.applicationContext) }
@@ -87,12 +88,7 @@ fun UnlimplaySettingsContent(
         UnlimplayCatalogCache.invalidate()
     }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-        contentPadding = PaddingValues(bottom = 24.dp)
-    ) {
-        item {
+    val cards: @Composable () -> Unit = {
             SettingsCard(
                 title = "Unlimplay · Películas, series y anime",
                 subtitle = "Búsqueda y catálogo con TMDB. La reproducción usa el embed de Unlimplay.",
@@ -251,9 +247,7 @@ fun UnlimplaySettingsContent(
                     }
                 }
             }
-        }
 
-        item {
             SettingsCard(
                 title = "Reproductor de Unlimplay",
                 subtitle = "La barra de Unlimplay (idioma, servidores, expandir, PiP) solo existe dentro de su embed web.",
@@ -294,9 +288,7 @@ fun UnlimplaySettingsContent(
                     )
                 }
             }
-        }
 
-        item {
             SettingsCard(
                 title = "Cómo funciona",
                 subtitle = "Unlimplay con metadatos de TMDB y reproductor propio.",
@@ -310,6 +302,21 @@ fun UnlimplaySettingsContent(
                     Text("• Reproducción directa a pantalla completa; la app no guarda enlaces.", color = Color(0xFFAFC0CE), fontSize = 11.sp)
                 }
             }
+    }
+    if (embedded) {
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            cards()
+        }
+    } else {
+        LazyColumn(
+            modifier = modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(bottom = 24.dp)
+        ) {
+            item { cards() }
         }
     }
 }

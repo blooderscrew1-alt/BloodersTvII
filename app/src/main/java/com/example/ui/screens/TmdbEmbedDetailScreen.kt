@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -35,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -47,15 +49,20 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.example.data.nativeplayer.NativeHlsResolver
+import com.example.data.tmdbembed.TmdbEmbedConfigStore
 import com.example.data.tmdbembed.TmdbEmbedSource
+import com.example.player.NativeHlsActivity
 import com.example.data.unlimplay.UnlimplayEpisode
 import com.example.data.unlimplay.UnlimplayMedia
 import com.example.data.unlimplay.UnlimplayRepository
 import com.example.data.unlimplay.UnlimplaySeason
 import com.example.data.unlimplay.UnlimplayType
 import com.example.data.webepisodes.WebEpisodeWatchStore
+import com.example.ui.components.rememberSizedImageRequest
 import com.example.webplayer.PlayerWebActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -68,6 +75,8 @@ fun TmdbEmbedDetailScreen(
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
+    val playerConfigStore = remember { TmdbEmbedConfigStore(context.applicationContext) }
+    val scope = rememberCoroutineScope()
     var seasons by remember { mutableStateOf<List<UnlimplaySeason>>(emptyList()) }
     var allEpisodes by remember { mutableStateOf<List<UnlimplayEpisode>>(emptyList()) }
     var selectedSeason by remember { mutableIntStateOf(1) }
@@ -103,33 +112,14 @@ fun TmdbEmbedDetailScreen(
         }
     }
 
-    fun play(season: Int? = null, episode: Int? = null) {
-        onPlayed(media)
-        val currentSeason = season ?: selectedSeason
-        val currentEpisode = episode ?: 1
-        val queue = if (media.type == UnlimplayType.MOVIE) emptyList() else allEpisodes
-        val urls = queue.map {
-            source.embedUrl(media, it.season, it.episode)
-        }.toCollection(ArrayList())
-        val titles = queue.map {
-            "${media.title} T${it.season}E${it.episode}"
-        }.toCollection(ArrayList())
-        val keys = queue.map {
-            WebEpisodeWatchStore.key(
-                source.id,
-                media.id.toString(),
-                it.season,
-                it.episode
-            )
-        }.toCollection(ArrayList())
-        val index = queue.indexOfFirst {
-            it.season == currentSeason && it.episode == currentEpisode
-        }
-        val label = if (media.type == UnlimplayType.MOVIE) {
-            media.title
-        } else {
-            "${media.title} T${currentSeason}E${currentEpisode}"
-        }
+    fun openEmbed(
+        embedUrl: String,
+        label: String,
+        urls: List<String>,
+        titles: List<String>,
+        keys: List<String>,
+        index: Int
+    ) {
         // FacilitoPlay rejects its own origin as an embedder ("Ábrelo desde la
         // página donde está incrustado"): the iframe must come from an external
         // site. A neutral origin keeps the embed loading while TukiPlay keeps
@@ -140,22 +130,80 @@ fun TmdbEmbedDetailScreen(
             source.baseUrl + "/"
         }
         val intent = Intent(context, PlayerWebActivity::class.java).apply {
-            putExtra(PlayerWebActivity.EXTRA_URL, source.embedUrl(media, currentSeason, currentEpisode))
+            putExtra(PlayerWebActivity.EXTRA_URL, embedUrl)
             putExtra(PlayerWebActivity.EXTRA_TITLE, label)
             putExtra(PlayerWebActivity.EXTRA_REFERER, referer)
+            putExtra(
+                PlayerWebActivity.EXTRA_IS_SERIES,
+                media.type != UnlimplayType.MOVIE
+            )
             putExtra(PlayerWebActivity.EXTRA_USE_IFRAME, true)
             putExtra(
                 PlayerWebActivity.EXTRA_DISABLE_BUILTIN_ADBLOCK,
                 source == TmdbEmbedSource.FACILITOPLAY
             )
             if (urls.isNotEmpty() && index >= 0) {
-                putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_URLS, urls)
-                putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_TITLES, titles)
-                putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_WATCH_KEYS, keys)
+                putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_URLS, ArrayList(urls))
+                putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_TITLES, ArrayList(titles))
+                putStringArrayListExtra(PlayerWebActivity.EXTRA_EPISODE_WATCH_KEYS, ArrayList(keys))
                 putExtra(PlayerWebActivity.EXTRA_EPISODE_INDEX, index)
             }
         }
         context.startActivity(intent)
+    }
+
+    fun play(season: Int? = null, episode: Int? = null) {
+        onPlayed(media)
+        val currentSeason = season ?: selectedSeason
+        val currentEpisode = episode ?: 1
+        val queue = if (media.type == UnlimplayType.MOVIE) emptyList() else allEpisodes
+        val urls = queue.map { source.embedUrl(media, it.season, it.episode) }
+        val titles = queue.map { "${media.title} T${it.season}E${it.episode}" }
+        val keys = queue.map {
+            WebEpisodeWatchStore.key(
+                source.id,
+                media.id.toString(),
+                it.season,
+                it.episode
+            )
+        }
+        val index = queue.indexOfFirst {
+            it.season == currentSeason && it.episode == currentEpisode
+        }
+        val label = if (media.type == UnlimplayType.MOVIE) {
+            media.title
+        } else {
+            "${media.title} T${currentSeason}E${currentEpisode}"
+        }
+        val embedUrl = source.embedUrl(media, currentSeason, currentEpisode)
+
+        if (playerConfigStore.playerMode(source.id) == TmdbEmbedConfigStore.PLAYER_MODE_NATIVE) {
+            val directReferer = source.baseUrl + "/"
+            scope.launch {
+                val direct = withContext(Dispatchers.IO) {
+                    NativeHlsResolver.resolveTmdbEmbed(embedUrl, directReferer)
+                }
+                if (direct != null) {
+                    context.startActivity(
+                        Intent(context, NativeHlsActivity::class.java).apply {
+                            putExtra(NativeHlsActivity.EXTRA_URL, direct.url)
+                            putExtra(NativeHlsActivity.EXTRA_TITLE, label)
+                            putExtra(NativeHlsActivity.EXTRA_REFERER, direct.referer)
+                            putExtra(NativeHlsActivity.EXTRA_USER_AGENT, direct.userAgent)
+                        }
+                    )
+                } else {
+                    Toast.makeText(
+                        context,
+                        "Este proveedor no ofrece enlace directo; se abre el embed.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    openEmbed(embedUrl, label, urls, titles, keys, index)
+                }
+            }
+        } else {
+            openEmbed(embedUrl, label, urls, titles, keys, index)
+        }
     }
 
     Column(
@@ -195,8 +243,9 @@ fun TmdbEmbedDetailScreen(
         ) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    val posterRequest = rememberSizedImageRequest(media.posterUrl, 100.dp, 145.dp)
                     AsyncImage(
-                        model = media.posterUrl,
+                        model = posterRequest,
                         contentDescription = media.title,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier

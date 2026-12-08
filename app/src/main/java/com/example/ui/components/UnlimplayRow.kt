@@ -138,9 +138,11 @@ fun UnlimplayRow(
                             subtitle = listOfNotNull(
                                 media.year,
                                 media.rating?.let { "★ %.1f".format(it) }
-                            ).joinToString(" · ").ifBlank { "Unlimplay" },
+                            ).joinToString(" · ").ifBlank { null },
                             badge = "UNLIMPLAY",
                             badgeColor = UnlimplayBadgeColor,
+                            typeBadge = contentTypeBadge(media.type.section),
+                            typeBadgeColor = contentTypeBadgeColor(media.type.section),
                             isWatched = watchedKeys.contains(media.watchKey()),
                             onClick = { onItemClick(media) },
                             primaryColor = primaryColor

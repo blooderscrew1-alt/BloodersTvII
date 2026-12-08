@@ -5,17 +5,24 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Movie
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -30,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -37,9 +45,18 @@ import androidx.compose.ui.unit.sp
 import com.example.data.model.ItemType
 import com.example.data.model.PlaylistItem
 import com.example.data.repository.IptvRepository
+import com.example.ui.components.IptvBadgeColor
 import com.example.ui.components.ParentalPinDialog
 import com.example.ui.components.StandardPosterCard
+import com.example.ui.components.contentTypeBadge
+import com.example.ui.components.contentTypeBadgeColor
 
+/**
+ * Adult tab. Entries arrive here as [ItemType.ADULT] because the editor
+ * overwrote their original type, so they are split again by
+ * [PlaylistItem.contentKind]: live channel transmissions on top, movies and
+ * series below.
+ */
 @Composable
 fun AdultScreen(
     repository: IptvRepository,
@@ -47,13 +64,19 @@ fun AdultScreen(
     primaryColor: Color = Color(0xFFCCFF00),
     modifier: Modifier = Modifier
 ) {
-    val allItems by repository.items.collectAsState()
+    val allItems by repository.visibleItems.collectAsState()
     val parentalPin by repository.parentalPin.collectAsState()
     val adultUnlocked by repository.adultUnlocked.collectAsState()
     val adultItems = remember(allItems) {
         allItems
             .filter { it.type == ItemType.ADULT && !it.isHidden }
-            .sortedWith(compareBy({ it.type.ordinal }, { it.name.lowercase() }))
+            .sortedBy { it.name.lowercase() }
+    }
+    val liveItems = remember(adultItems) {
+        adultItems.filter { it.contentKind == ItemType.LIVE }
+    }
+    val videoItems = remember(adultItems) {
+        adultItems.filter { it.contentKind != ItemType.LIVE }
     }
 
     var showPinDialog by remember { mutableStateOf(false) }
@@ -171,7 +194,7 @@ fun AdultScreen(
                 fontWeight = FontWeight.Black
             )
             Text(
-                text = "${adultItems.size} elementos · Sección protegida con PIN",
+                text = "${liveItems.size} canales en vivo · ${videoItems.size} videos · Sección protegida con PIN",
                 color = Color(0xFF8F9DAA),
                 fontSize = 10.sp
             )
@@ -184,17 +207,99 @@ fun AdultScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp),
             modifier = Modifier.fillMaxSize()
         ) {
-            items(adultItems, key = { it.id }) { item ->
-                StandardPosterCard(
-                    title = item.name,
-                    posterUrl = item.logoUrl,
-                    subtitle = item.category,
-                    badge = "ADULTO",
-                    badgeColor = Color(0xFFFF4D6D),
-                    onClick = { onPlayItem(item) },
-                    primaryColor = primaryColor
-                )
+            if (liveItems.isNotEmpty()) {
+                item(
+                    key = "adult_section_live",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    AdultSectionHeader(
+                        title = "Canales en vivo",
+                        count = liveItems.size,
+                        accent = Color(0xFFFF4D6D),
+                        icon = Icons.Default.LiveTv
+                    )
+                }
+                items(liveItems, key = { "live_${it.id}" }) { item ->
+                    StandardPosterCard(
+                        title = item.name,
+                        posterUrl = item.logoUrl,
+                        subtitle = item.category,
+                        badge = "IPTV",
+                        badgeColor = IptvBadgeColor,
+                        typeBadge = contentTypeBadge(item),
+                        typeBadgeColor = contentTypeBadgeColor(item),
+                        onClick = { onPlayItem(item) },
+                        primaryColor = primaryColor
+                    )
+                }
+            }
+
+            if (videoItems.isNotEmpty()) {
+                item(
+                    key = "adult_section_videos",
+                    span = { GridItemSpan(maxLineSpan) }
+                ) {
+                    AdultSectionHeader(
+                        title = "Películas y series",
+                        count = videoItems.size,
+                        accent = Color(0xFFFF8FA3),
+                        icon = Icons.Default.Movie
+                    )
+                }
+                items(videoItems, key = { "video_${it.id}" }) { item ->
+                    StandardPosterCard(
+                        title = item.name,
+                        posterUrl = item.logoUrl,
+                        subtitle = item.category,
+                        badge = "IPTV",
+                        badgeColor = IptvBadgeColor,
+                        typeBadge = contentTypeBadge(item),
+                        typeBadgeColor = contentTypeBadgeColor(item),
+                        onClick = { onPlayItem(item) },
+                        primaryColor = primaryColor
+                    )
+                }
             }
         }
+    }
+}
+
+@Composable
+private fun AdultSectionHeader(
+    title: String,
+    count: Int,
+    accent: Color,
+    icon: ImageVector
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 6.dp, bottom = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = accent,
+            modifier = Modifier.size(17.dp)
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = title,
+            color = Color.White,
+            fontSize = 15.sp,
+            fontWeight = FontWeight.Bold
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Text(
+            text = count.toString(),
+            color = accent,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Black,
+            modifier = Modifier
+                .clip(RoundedCornerShape(20))
+                .background(accent.copy(alpha = 0.16f))
+                .padding(horizontal = 7.dp, vertical = 2.dp)
+        )
     }
 }

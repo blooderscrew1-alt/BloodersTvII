@@ -1,7 +1,7 @@
 package com.example.data.player
 
 import android.content.Context
-import android.content.Intent
+import android.net.Uri
 import androidx.annotation.OptIn
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
@@ -10,17 +10,19 @@ import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
-import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import com.example.data.model.BufferMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -33,13 +35,23 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
+import java.util.Locale
 
 @OptIn(UnstableApi::class)
 class SmartPlayerManager(private val context: Context) {
 
     companion object {
         private const val CACHE_SIZE_BYTES = 150L * 1024L * 1024L // 150 MB smart disk cache
-        private const val USER_AGENT = "BloodersTv/2.0 (Linux; Android TV; ExoPlayer)"
+        // Many IPTV panels reject ExoPlayer's default header. A browser UA plus
+        // a Referer derived from the stream host fixes most "source error"
+        // cases that only happen a few seconds after playback starts.
+        private const val USER_AGENT =
+            "Mozilla/5.0 (Linux; Android 10; TV) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+        private const val ALT_USER_AGENT =
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+        private const val MAX_ERROR_RETRIES = 3
 
         @Volatile
         private var simpleCacheInstance: SimpleCache? = null
@@ -103,8 +115,20 @@ class SmartPlayerManager(private val context: Context) {
     private val _videoAspectRatio = MutableStateFlow(0f)
     val videoAspectRatio: StateFlow<Float> = _videoAspectRatio.asStateFlow()
 
+    /** Stream address currently attached, used by the "Otra app" error action. */
+    private val _streamUrl = MutableStateFlow<String?>(null)
+    val streamUrl: StateFlow<String?> = _streamUrl.asStateFlow()
+
+    private val _streamTitle = MutableStateFlow<String?>(null)
+    val streamTitle: StateFlow<String?> = _streamTitle.asStateFlow()
+
     private var currentBufferMode: BufferMode = BufferMode.SMOOTH_LOW_SPEED
     private var currentStreamUrl: String? = null
+    private var currentStartPositionMs: Long = 0L
+    private var currentIsLive: Boolean = false
+    private var currentTitle: String? = null
+    private var retryAttempts: Int = 0
+    private var useAlternateSource: Boolean = false
 
     fun isAmbilightFixEnabled(): Boolean =
         context.getSharedPreferences("blooders_tv_prefs", Context.MODE_PRIVATE)
@@ -126,29 +150,23 @@ class SmartPlayerManager(private val context: Context) {
             releasePlayer()
             buildPlayer(bufferMode)
             if (currentUrl != null) {
-                playStream(currentUrl, pos, wasPlaying)
+                playStream(currentUrl, pos, wasPlaying, currentIsLive, currentTitle)
             }
         }
     }
 
-    private var vlcLaunchedForUrl: String? = null
+    private var externalLaunchedForUrl: String? = null
 
-    fun openVlcFallback() {
+    /** Kept for older callers; the fallback now uses the chosen external app. */
+    fun openVlcFallback() = openExternalFallback()
+
+    /** Hands unsupported audio (MP2) or a broken source to the secondary player. */
+    fun openExternalFallback() {
         val url = currentStreamUrl ?: return
-        if (vlcLaunchedForUrl == url) return
-        vlcLaunchedForUrl = url
-        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
-            setPackage("org.videolan.vlc")
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            context.startActivity(intent)
-            exoPlayer?.pause()
-        } catch (_: Throwable) {
-            _errorMessage.value =
-                "Este canal usa audio MP2, que Android no decodifica. " +
-                    "Instala VLC para escucharlo."
-        }
+        if (externalLaunchedForUrl == url) return
+        externalLaunchedForUrl = url
+        exoPlayer?.pause()
+        ExternalPlayerManager.open(context, url, currentTitle ?: "Video")
     }
 
     private fun checkUnsupportedAudio(tracks: Tracks) {
@@ -156,7 +174,7 @@ class SmartPlayerManager(private val context: Context) {
             group.type == C.TRACK_TYPE_AUDIO &&
                 (0 until group.length).any { index ->
                     val mime = group.getTrackFormat(index).sampleMimeType.orEmpty()
-                        .lowercase()
+                        .lowercase(Locale.ROOT)
                     mime == "audio/mpeg-l2" || mime == "audio/mpeg"
                 }
         }
@@ -174,24 +192,22 @@ class SmartPlayerManager(private val context: Context) {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(USER_AGENT)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(10_000)
-            .setReadTimeoutMs(15_000)
+        // Hardware decoders first and decoder fallback on: a device that fails
+        // its preferred HEVC decoder can retry another one instead of freezing
+        // the picture (typical on cheap 4K boxes).
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .setMediaCodecSelector(PlaybackTuning.codecSelector())
 
-        val defaultDataSourceFactory = DefaultDataSource.Factory(context, httpDataSourceFactory)
-
-        val cacheDataSourceFactory = CacheDataSource.Factory()
-            .setCache(getCache(context))
-            .setUpstreamDataSourceFactory(defaultDataSourceFactory)
-            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
-
-        val mediaSourceFactory = DefaultMediaSourceFactory(cacheDataSourceFactory)
-
-        exoPlayer = ExoPlayer.Builder(context)
+        exoPlayer = ExoPlayer.Builder(context, renderersFactory)
+            .setTrackSelector(PlaybackTuning.trackSelector(context))
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(mediaSourceFactory)
+            // Match the panel refresh rate to the content (24/25/50/60 fps)
+            // only when the switch is seamless. Without this a 24 fps movie is
+            // shown with 3:2 pulldown and looks like it "jumps".
+            .setVideoChangeFrameRateStrategy(
+                C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+            )
             .setSeekBackIncrementMs(10_000)
             .setSeekForwardIncrementMs(10_000)
             .build()
@@ -204,6 +220,10 @@ class SmartPlayerManager(private val context: Context) {
                         _playbackEnded.value = playbackState == Player.STATE_ENDED
 
                         if (playbackState == Player.STATE_READY) {
+                            // A successful load ends the retry cycle. The next
+                            // failure starts again with the primary config.
+                            retryAttempts = 0
+                            useAlternateSource = false
                             _errorMessage.value = null
                             val d = this@apply.duration
                             _duration.value = if (d > 0) d else 0L
@@ -229,34 +249,159 @@ class SmartPlayerManager(private val context: Context) {
                     }
 
                     override fun onPlayerError(error: PlaybackException) {
-                        _isBuffering.value = false
-                        _isPlaying.value = false
-                        _errorMessage.value = error.localizedMessage ?: "Error de reproducción. Reintentando..."
-                        // Auto retry once for transient network drop
-                        prepare()
-                        play()
+                        // A player rebuilt by setBufferMode() keeps the old
+                        // listener alive for a moment; ignore its late errors.
+                        handlePlayerError(this@apply, error)
                     }
                 })
             }
     }
 
-    fun playStream(url: String, startPositionMs: Long = 0L, autoPlay: Boolean = true) {
-        currentStreamUrl = url
-        vlcLaunchedForUrl = null
-        _mp2Audio.value = false
-        _errorMessage.value = null
-        _playbackEnded.value = false
-        val player = getPlayer()
+    private fun isHls(url: String): Boolean =
+        url.contains(".m3u8", ignoreCase = true)
+
+    private fun requestHeaders(url: String): Map<String, String> {
+        val headers = linkedMapOf(
+            "Accept" to "*/*",
+            "Accept-Language" to "es-ES,es;q=0.9,en;q=0.8",
+            "Connection" to "keep-alive"
+        )
+        val host = runCatching { Uri.parse(url).host }.getOrNull()
+        if (!host.isNullOrBlank()) {
+            // Streams embedded in a provider's page often require their own
+            // host as Referer/Origin. Deriving it avoids a hardcoded domain.
+            headers["Referer"] = "https://$host/"
+            headers["Origin"] = "https://$host"
+        }
+        return headers
+    }
+
+    private fun createMediaSource(url: String, alternate: Boolean): MediaSource {
+        val http = DefaultHttpDataSource.Factory()
+            .setUserAgent(if (alternate) ALT_USER_AGENT else USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(if (alternate) 15_000 else 10_000)
+            .setReadTimeoutMs(if (alternate) 20_000 else 15_000)
+            .setDefaultRequestProperties(requestHeaders(url))
+
+        val base: DataSource.Factory = DefaultDataSource.Factory(context, http)
+
+        // Caching a live playlist serves stale segments and is a frequent cause
+        // of "plays a few seconds, then source error". VOD keeps the cache.
+        val sourceFactory: DataSource.Factory = if (!currentIsLive && !alternate) {
+            CacheDataSource.Factory()
+                .setCache(getCache(context))
+                .setUpstreamDataSourceFactory(base)
+                .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+        } else {
+            base
+        }
 
         val mediaItem = MediaItem.Builder()
             .setUri(url)
             .build()
 
-        player.setMediaItem(mediaItem, startPositionMs)
-        player.prepare()
-        player.playWhenReady = autoPlay
-        _currentPosition.value = startPositionMs
+        // One transient segment timeout should not become a visible stall.
+        // Live IPTV is retried more aggressively because the playlist keeps
+        // moving and a single dropped segment freezes the picture.
+        val errorPolicy = DefaultLoadErrorHandlingPolicy(if (currentIsLive) 8 else 3)
+
+        return if (isHls(url)) {
+            HlsMediaSource.Factory(sourceFactory)
+                .setAllowChunklessPreparation(true)
+                .setLoadErrorHandlingPolicy(errorPolicy)
+                .createMediaSource(mediaItem)
+        } else {
+            DefaultMediaSourceFactory(sourceFactory)
+                .setLoadErrorHandlingPolicy(errorPolicy)
+                .createMediaSource(mediaItem)
+        }
+    }
+
+    private fun attachCurrentMedia(positionMs: Long, autoPlay: Boolean) {
+        val url = currentStreamUrl ?: return
+        val player = getPlayer()
+        try {
+            player.setMediaSource(createMediaSource(url, useAlternateSource), positionMs)
+            player.prepare()
+            player.playWhenReady = autoPlay
+        } catch (error: Throwable) {
+            _isBuffering.value = false
+            _errorMessage.value = "No se pudo preparar la fuente: " +
+                (error.localizedMessage ?: "error desconocido")
+        }
         startProgressUpdates()
+    }
+
+    fun playStream(
+        url: String,
+        startPositionMs: Long = 0L,
+        autoPlay: Boolean = true,
+        isLive: Boolean = false,
+        title: String? = null
+    ) {
+        currentStreamUrl = url
+        currentIsLive = isLive
+        currentTitle = title
+        currentStartPositionMs = startPositionMs.coerceAtLeast(0L)
+        retryAttempts = 0
+        useAlternateSource = false
+        externalLaunchedForUrl = null
+        _mp2Audio.value = false
+        _errorMessage.value = null
+        _playbackEnded.value = false
+        _streamUrl.value = url
+        _streamTitle.value = title
+        attachCurrentMedia(currentStartPositionMs, autoPlay)
+    }
+
+    private fun handlePlayerError(player: ExoPlayer, error: PlaybackException) {
+        if (player !== exoPlayer) return
+        _isBuffering.value = false
+        _isPlaying.value = false
+        val detail = error.localizedMessage?.takeIf { it.isNotBlank() }
+            ?: "Error de fuente"
+
+        if (retryAttempts >= MAX_ERROR_RETRIES) {
+            _errorMessage.value = "$detail. Usa «Otra app» si continúa."
+            return
+        }
+
+        retryAttempts++
+        // Alternate attempt uses a different UA, no cache, longer timeouts and
+        // chunkless HLS preparation before the final error is shown.
+        useAlternateSource = !useAlternateSource
+        val played = player.currentPosition
+        val duration = player.duration
+        val position = if (played > 0L && duration > 0L) {
+            played.coerceAtMost((duration - 1_000L).coerceAtLeast(0L))
+        } else {
+            currentStartPositionMs
+        }
+        _errorMessage.value = "Error de fuente. Reintentando ($retryAttempts/$MAX_ERROR_RETRIES)..."
+        attachCurrentMedia(position, autoPlay = true)
+    }
+
+    /** Play, rebuilding the media source when the player was left idle. */
+    private fun resumePlayback() {
+        val player = exoPlayer
+        if (player == null) {
+            currentStreamUrl?.let {
+                playStream(it, currentStartPositionMs, true, currentIsLive, currentTitle)
+            }
+            return
+        }
+        if (player.playbackState == Player.STATE_IDLE && currentStreamUrl != null) {
+            playStream(
+                currentStreamUrl!!,
+                currentStartPositionMs,
+                true,
+                currentIsLive,
+                currentTitle
+            )
+        } else {
+            player.play()
+        }
     }
 
     private fun startProgressUpdates() {
@@ -276,17 +421,16 @@ class SmartPlayerManager(private val context: Context) {
     }
 
     fun togglePlayPause() {
-        exoPlayer?.let { player ->
-            if (player.isPlaying) {
-                player.pause()
-            } else {
-                player.play()
-            }
+        val player = exoPlayer
+        if (player?.isPlaying == true) {
+            player.pause()
+        } else {
+            resumePlayback()
         }
     }
 
     fun play() {
-        exoPlayer?.play()
+        resumePlayback()
     }
 
     fun pause() {

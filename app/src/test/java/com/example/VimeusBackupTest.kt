@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import android.os.Looper
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.backup.SettingsBackupManager
 import com.example.data.model.BufferMode
@@ -12,12 +13,14 @@ import com.example.data.vimeus.VimeusHistoryItem
 import com.example.data.vimeus.VimeusMedia
 import com.example.data.vimeus.VimeusType
 import com.example.data.vimeus.embedUrl
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -103,6 +106,9 @@ class VimeusBackupTest {
     fun `settings backup round trip applies preferences`() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repository = IptvRepository(context)
+        // Settings are loaded from disk asynchronously; wait for that load so
+        // importing the backup is the last write and cannot be overwritten.
+        repository.isContentLoaded.first { it }
 
         val json = """
             {
@@ -120,6 +126,9 @@ class VimeusBackupTest {
         """.trimIndent()
 
         val result = SettingsBackupManager.importJson(context, repository, json)
+        // Repository state flows are updated on the main looper; flush it so
+        // the assertions below observe the imported values deterministically.
+        shadowOf(Looper.getMainLooper()).idle()
         assertEquals(0, result.playlistsAdded)
         assertEquals(ThemeAccent.CYBER_CYAN, repository.themeAccent.value)
         assertEquals(BufferMode.FAST_ZAPPING, repository.bufferMode.value)

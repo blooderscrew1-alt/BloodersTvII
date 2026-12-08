@@ -19,7 +19,8 @@ data class IptvSeries(
     val sourceId: String,
     val episodes: List<IptvEpisode>
 ) {
-    val seasons: List<Int> get() = episodes.map { it.season }.distinct().sorted()
+    // Computed once per series instead of on every read from Compose.
+    val seasons: List<Int> = episodes.map { it.season }.distinct().sorted()
 }
 
 sealed interface IptvSearchResult {
@@ -51,6 +52,8 @@ sealed interface IptvSearchResult {
  */
 object IptvSeriesGrouping {
 
+    private val SHORT_NUMBER = Regex("""\d{1,3}""")
+
     private data class Marker(
         val start: Int,
         val end: Int,
@@ -75,14 +78,24 @@ object IptvSeriesGrouping {
                 compareBy({ it.season }, { it.episode }, { it.order })
             )
             val used = mutableMapOf<Int, Int>()
+            // O(E) lookup instead of scanning the whole episode list on every
+            // unnamed episode (the old loop was O(E²) per series).
+            val taken = HashMap<Int, MutableSet<Int>>()
+            for (parsed in ordered) {
+                if (parsed.episode > 0) {
+                    taken.getOrPut(parsed.season) { HashSet() }.add(parsed.episode)
+                }
+            }
             val episodes = ArrayList<IptvEpisode>(ordered.size)
             for (parsed in ordered) {
                 var number = parsed.episode
                 if (number <= 0) {
+                    val usedNumbers = taken.getOrPut(parsed.season) { HashSet() }
                     number = (used[parsed.season] ?: 0) + 1
-                    while (ordered.any { it.season == parsed.season && it.episode == number }) {
+                    while (number in usedNumbers) {
                         number++
                     }
+                    usedNumbers.add(number)
                 }
                 used[parsed.season] = maxOf(used[parsed.season] ?: 0, number)
                 episodes.add(
@@ -111,7 +124,7 @@ object IptvSeriesGrouping {
     fun mergeSearchResults(items: List<PlaylistItem>): List<IptvSearchResult> {
         val normal = items.filter { it.type != ItemType.SERIES }
             .map { IptvSearchResult.Single(it) }
-        val series = group(items).map { IptvSearchResult.SeriesGroup(it) }
+        val series = groupCached(items).map { IptvSearchResult.SeriesGroup(it) }
         return normal + series
     }
 
@@ -140,21 +153,47 @@ object IptvSeriesGrouping {
 
     private var cachedFingerprint: Int = 0
     private var cachedGroups: List<IptvSeries> = emptyList()
+    private var cachedList: List<PlaylistItem>? = null
 
     /**
      * The Series tab is recreated every time the user switches tabs. Cache the
      * result for the same channel list so returning to Series is instant.
+     *
+     * Identity is checked first: hashing a 20 000-item list walked every data
+     * class on every call, including the calls made while zapping channels.
      */
     @Synchronized
     fun groupCached(items: List<PlaylistItem>): List<IptvSeries> {
+        val cached = cachedList
+        if (cached === items && cachedGroups.isNotEmpty()) return cachedGroups
         val fingerprint = items.hashCode()
         if (fingerprint == cachedFingerprint && cachedGroups.isNotEmpty()) {
+            cachedList = items
             return cachedGroups
         }
         val result = group(items)
+        cachedList = items
         cachedFingerprint = fingerprint
         cachedGroups = result
         return result
+    }
+
+    /**
+     * Full episode list for one entry, used when playback starts from Continue
+     * Watching (the history entry only knows the episode id). The "channel list"
+     * button then shows every chapter of the current series.
+     */
+    fun episodesFor(items: List<PlaylistItem>, item: PlaylistItem): List<IptvEpisode> {
+        if (item.type != ItemType.SERIES) return emptyList()
+        val wantedKey = seriesKeyFromName(item.name)
+        // Reuse the caller's cached grouping: building `sourceItems` created a
+        // new list on every call, so the cache never hit and every playback
+        // re-grouped the whole catalogue.
+        return groupCached(items).firstOrNull { series ->
+            series.sourceId == item.sourceId &&
+                (series.episodes.any { it.item.id == item.id } ||
+                    (wantedKey.isNotBlank() && seriesKeyFromName(series.title) == wantedKey))
+        }?.episodes.orEmpty()
     }
 
     private fun parse(item: PlaylistItem, order: Int): ParsedEpisode {
@@ -197,7 +236,7 @@ object IptvSeriesGrouping {
 
         val episodeTitle = if (restClean.isNotBlank() &&
             !restClean.equals(title, ignoreCase = true) &&
-            !restClean.matches(Regex("""\d{1,3}"""))
+            !restClean.matches(SHORT_NUMBER)
         ) {
             restClean
         } else if (episode > 0) {

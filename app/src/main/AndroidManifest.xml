@@ -5,6 +5,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Android TV home screen: Watch Next, recommendations and channels rows. -->
+    <uses-permission android:name="com.android.providers.tv.permission.WRITE_EPG_DATA" />
+    <!-- Deprecated since API 23; the tvprovider library still declares it. -->
+    <uses-permission
+        android:name="com.android.providers.tv.permission.READ_EPG_DATA"
+        tools:node="remove" />
 
     <uses-feature
         android:name="android.hardware.touchscreen"
@@ -12,6 +18,30 @@
     <uses-feature
         android:name="android.software.leanback"
         android:required="false" />
+
+    <!--
+        Package visibility (Android 11+) for the secondary player picker.
+        Without these queries queryIntentActivities() only returns system apps,
+        so installed players such as XPlayer never appeared in Ajustes.
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:mimeType="video/*" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="http" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="content" />
+        </intent>
+    </queries>
 
     <application
         android:name=".BloodersApplication"

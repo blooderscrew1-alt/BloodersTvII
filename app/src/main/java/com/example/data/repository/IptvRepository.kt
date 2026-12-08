@@ -29,8 +29,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import com.example.data.webepisodes.WebEpisodeWatchStore
 import kotlinx.coroutines.launch
 import org.json.JSONArray
@@ -41,13 +44,15 @@ import java.util.UUID
 class IptvRepository(private val context: Context) {
 
     companion object {
+        // NSRPlay is kept available but starts last: it is not working right
+        // now, so it should not take priority over the other providers.
         val DEFAULT_VIDEO_SOURCES = listOf(
-            VideoSourcePreference("nsr", true),
             VideoSourcePreference("vimeus", true),
             VideoSourcePreference("unlimplay", true),
             VideoSourcePreference("facilitoplay", true),
             VideoSourcePreference("moviemaster", true),
-            VideoSourcePreference("tukiplay", true)
+            VideoSourcePreference("tukiplay", true),
+            VideoSourcePreference("nsr", true)
         )
     }
 
@@ -60,6 +65,12 @@ class IptvRepository(private val context: Context) {
 
     private val _playlists = MutableStateFlow<List<PlaylistSource>>(emptyList())
     val playlists: StateFlow<List<PlaylistSource>> = _playlists.asStateFlow()
+
+    /** Items from hidden lists are excluded without deleting them. */
+    val visibleItems: StateFlow<List<PlaylistItem>> = combine(_items, _playlists) { items, playlists ->
+        val hiddenIds = playlists.filter { it.isHidden }.map { it.id }.toSet()
+        if (hiddenIds.isEmpty()) items else items.filter { it.sourceId !in hiddenIds }
+    }.stateIn(repoScope, SharingStarted.Eagerly, emptyList())
 
     private val _history = MutableStateFlow<List<WatchHistoryItem>>(emptyList())
     val history: StateFlow<List<WatchHistoryItem>> = _history.asStateFlow()
@@ -99,6 +110,15 @@ class IptvRepository(private val context: Context) {
     private val _blockGamblingAds = MutableStateFlow(true)
     val blockGamblingAds: StateFlow<Boolean> = _blockGamblingAds.asStateFlow()
 
+    private val _tvLauncherSyncEnabled = MutableStateFlow(true)
+    val tvLauncherSyncEnabled: StateFlow<Boolean> = _tvLauncherSyncEnabled.asStateFlow()
+
+    private val _tvLauncherLiveRowEnabled = MutableStateFlow(false)
+    val tvLauncherLiveRowEnabled: StateFlow<Boolean> = _tvLauncherLiveRowEnabled.asStateFlow()
+
+    private val _tvLauncherFavoritesRowEnabled = MutableStateFlow(true)
+    val tvLauncherFavoritesRowEnabled: StateFlow<Boolean> = _tvLauncherFavoritesRowEnabled.asStateFlow()
+
     private val _playerMode = MutableStateFlow("auto")
     val playerMode: StateFlow<String> = _playerMode.asStateFlow()
 
@@ -117,12 +137,6 @@ class IptvRepository(private val context: Context) {
                 )
             }
         }
-
-    init {
-        // The web and native-HLS players change this preference from their own
-        // activities. Keep the repository's flow in sync when they return.
-        prefs.registerOnSharedPreferenceChangeListener(videoFitPrefListener)
-    }
 
     private val _videoSources = MutableStateFlow(DEFAULT_VIDEO_SOURCES)
     val videoSources: StateFlow<List<VideoSourcePreference>> = _videoSources.asStateFlow()
@@ -154,20 +168,26 @@ class IptvRepository(private val context: Context) {
     val bufferMode: StateFlow<BufferMode> = _bufferMode.asStateFlow()
 
     init {
-        loadSettings()
-        loadSearchHistory()
-        loadHistory()
-        _watchedEpisodeIds.value = prefs.getStringSet("watched_episode_ids", emptySet()) ?: emptySet()
-        loadFavorites()
-        WebEpisodeWatchStore.init(context)
-        loadWatchedNsr()
-        loadNsrHistory()
-        loadVimeus()
-        loadUnlimplay()
-        // Persisted channel lists can contain thousands of entries. Parse them
-        // off the main thread so the first frame and tab switch stay fluid.
+        // The web and native-HLS players change this preference from their own
+        // activities. Keep the repository's flow in sync when they return.
+        prefs.registerOnSharedPreferenceChangeListener(videoFitPrefListener)
+        // Every disk read (settings, histories and persisted channel lists)
+        // runs on the IO dispatcher. Doing this in the constructor blocked the
+        // main thread before the first Compose frame, which was visible as a
+        // long freeze on "Cargando listas..." on low-end boxes.
         repoScope.launch {
             try {
+                loadSettings()
+                loadSearchHistory()
+                loadHistory()
+                _watchedEpisodeIds.value =
+                    prefs.getStringSet("watched_episode_ids", emptySet()) ?: emptySet()
+                loadFavorites()
+                WebEpisodeWatchStore.init(context)
+                loadWatchedNsr()
+                loadNsrHistory()
+                loadVimeus()
+                loadUnlimplay()
                 loadItems()
             } finally {
                 _isContentLoaded.value = true
@@ -343,6 +363,10 @@ class IptvRepository(private val context: Context) {
         val pin = prefs.getString("parental_pin", "0000") ?: "0000"
         _parentalPin.value = pin
         _blockGamblingAds.value = prefs.getBoolean("block_gambling_ads", true)
+        _tvLauncherSyncEnabled.value = prefs.getBoolean("tv_launcher_sync_enabled", true)
+        _tvLauncherLiveRowEnabled.value = prefs.getBoolean("tv_launcher_live_row_enabled", false)
+        _tvLauncherFavoritesRowEnabled.value =
+            prefs.getBoolean("tv_launcher_favorites_row_enabled", true)
         _playerMode.value = prefs.getString("player_mode", "auto") ?: "auto"
         _ambilightFix.value = prefs.getBoolean("ambilight_fix", false)
         _videoFitMode.value = com.example.data.model.VideoFitMode.fromId(
@@ -395,7 +419,8 @@ class IptvRepository(private val context: Context) {
                             type = try { ItemType.valueOf(obj.getString("type")) } catch (_: Exception) { ItemType.MOVIE },
                             positionMs = obj.optLong("positionMs", 0L),
                             durationMs = obj.optLong("durationMs", 0L),
-                            lastWatchedTimestamp = obj.optLong("lastWatchedTimestamp", 0L)
+                            lastWatchedTimestamp = obj.optLong("lastWatchedTimestamp", 0L),
+                            isEmbed = obj.optBoolean("isEmbed", false)
                         )
                     )
                 }
@@ -453,7 +478,8 @@ class IptvRepository(private val context: Context) {
                             password = obj.optString("password", ""),
                             selectedCategories = cats,
                             totalChannels = obj.optInt("totalChannels", 0),
-                            addedAt = obj.optLong("addedAt", System.currentTimeMillis())
+                            addedAt = obj.optLong("addedAt", System.currentTimeMillis()),
+                            isHidden = obj.optBoolean("isHidden", false)
                         )
                         userPlaylists.add(source)
                     }
@@ -468,6 +494,21 @@ class IptvRepository(private val context: Context) {
         // 2. Stream restore saved user channels from disk
         val userChannels = loadChannelsFromDisk()
         _items.value = (userChannels + _items.value).distinctBy { it.id }
+
+        // Adult entries from older versions lost the type they had before the
+        // editor locked them as ADULT. Backfill it once so the adult tab can
+        // separate live channels from movies/series.
+        val adultBackfilled = _items.value.map { item ->
+            if (item.type == ItemType.ADULT && item.originalType == null) {
+                item.copy(originalType = item.contentKind)
+            } else {
+                item
+            }
+        }
+        if (adultBackfilled != _items.value) {
+            _items.value = adultBackfilled
+            persistChannelsToDisk()
+        }
 
         // Older imports classified episode names such as "1x01" as live TV.
         // Re-run the improved detector once so those episodes move to Series.
@@ -520,6 +561,7 @@ class IptvRepository(private val context: Context) {
                         var sourceId = "user"
                         var isHidden = false
                         var originalCategory: String? = null
+                        var originalType: ItemType? = null
                         var isEmbed = false
 
                         while (reader.hasNext()) {
@@ -579,6 +621,18 @@ class IptvRepository(private val context: Context) {
                                     }
                                 }
                                 "isEmbed" -> isEmbed = reader.nextBoolean()
+                                "originalType" -> {
+                                    if (reader.peek() != JsonToken.NULL) {
+                                        val typeStr = reader.nextString()
+                                        originalType = try {
+                                            ItemType.valueOf(typeStr).takeIf { it != ItemType.ADULT }
+                                        } catch (_: Exception) {
+                                            null
+                                        }
+                                    } else {
+                                        reader.nextNull()
+                                    }
+                                }
                                 else -> reader.skipValue()
                             }
                         }
@@ -603,6 +657,7 @@ class IptvRepository(private val context: Context) {
                                     sourceId = sourceId,
                                     isHidden = isHidden,
                                     originalCategory = originalCategory,
+                                    originalType = originalType,
                                     isEmbed = isEmbed
                                 )
                             )
@@ -632,6 +687,7 @@ class IptvRepository(private val context: Context) {
                     put("password", pl.password)
                     put("totalChannels", pl.totalChannels)
                     put("addedAt", pl.addedAt)
+                    put("isHidden", pl.isHidden)
                     val catArr = JSONArray()
                     pl.selectedCategories.forEach { catArr.put(it) }
                     put("selectedCategories", catArr)
@@ -673,6 +729,11 @@ class IptvRepository(private val context: Context) {
                         jsonWriter.name("originalCategory").nullValue()
                     }
                     jsonWriter.name("isEmbed").value(ch.isEmbed)
+                    if (ch.originalType != null) {
+                        jsonWriter.name("originalType").value(ch.originalType.name)
+                    } else {
+                        jsonWriter.name("originalType").nullValue()
+                    }
                     jsonWriter.endObject()
                 }
                 jsonWriter.endArray()
@@ -725,12 +786,34 @@ class IptvRepository(private val context: Context) {
         repoScope.launch { persistPlaylistsToDisk() }
     }
 
+    fun setPlaylistHidden(sourceId: String, hidden: Boolean) {
+        var changed = false
+        _playlists.value = _playlists.value.map {
+            if (it.id == sourceId && it.isHidden != hidden) {
+                changed = true
+                it.copy(isHidden = hidden)
+            } else {
+                it
+            }
+        }
+        if (changed) repoScope.launch { persistPlaylistsToDisk() }
+    }
+
     fun setPlaylistItemsType(sourceId: String, type: ItemType) {
         var changed = false
         _items.value = _items.value.map { item ->
             if (item.sourceId == sourceId && item.type != type) {
                 changed = true
-                item.copy(type = type)
+                item.copy(
+                    type = type,
+                    // Remember what the entry was before entering the adult tab
+                    // so its live/VOD split is not lost.
+                    originalType = when {
+                        type == ItemType.ADULT ->
+                            item.originalType ?: item.type.takeIf { it != ItemType.ADULT }
+                        else -> null
+                    }
+                )
             } else {
                 item
             }
@@ -743,7 +826,14 @@ class IptvRepository(private val context: Context) {
         _items.value = _items.value.map { item ->
             if (item.sourceId == sourceId && item.category == category && item.type != type) {
                 changed = true
-                item.copy(type = type)
+                item.copy(
+                    type = type,
+                    originalType = when {
+                        type == ItemType.ADULT ->
+                            item.originalType ?: item.type.takeIf { it != ItemType.ADULT }
+                        else -> null
+                    }
+                )
             } else {
                 item
             }
@@ -853,7 +943,8 @@ class IptvRepository(private val context: Context) {
             type = item.type,
             positionMs = positionMs,
             durationMs = durationMs,
-            lastWatchedTimestamp = System.currentTimeMillis()
+            lastWatchedTimestamp = System.currentTimeMillis(),
+            isEmbed = item.isEmbed
         )
         currentList.add(0, newEntry)
 
@@ -875,6 +966,7 @@ class IptvRepository(private val context: Context) {
                         put("positionMs", entry.positionMs)
                         put("durationMs", entry.durationMs)
                         put("lastWatchedTimestamp", entry.lastWatchedTimestamp)
+                        put("isEmbed", entry.isEmbed)
                     }
                     array.put(obj)
                 }
@@ -1064,6 +1156,21 @@ class IptvRepository(private val context: Context) {
         prefs.edit().putBoolean("block_gambling_ads", enabled).apply()
     }
 
+    fun setTvLauncherSyncEnabled(enabled: Boolean) {
+        _tvLauncherSyncEnabled.value = enabled
+        prefs.edit().putBoolean("tv_launcher_sync_enabled", enabled).apply()
+    }
+
+    fun setTvLauncherLiveRowEnabled(enabled: Boolean) {
+        _tvLauncherLiveRowEnabled.value = enabled
+        prefs.edit().putBoolean("tv_launcher_live_row_enabled", enabled).apply()
+    }
+
+    fun setTvLauncherFavoritesRowEnabled(enabled: Boolean) {
+        _tvLauncherFavoritesRowEnabled.value = enabled
+        prefs.edit().putBoolean("tv_launcher_favorites_row_enabled", enabled).apply()
+    }
+
     fun setPlayerMode(mode: String) {
         val clean = mode.takeIf { it == "tv" || it == "phone" } ?: "auto"
         _playerMode.value = clean
@@ -1090,10 +1197,20 @@ class IptvRepository(private val context: Context) {
 
     private fun loadVideoSources() {
         val known = DEFAULT_VIDEO_SOURCES.associateBy { it.id }
-        val order = prefs.getString("video_source_order", null)
+        var order = prefs.getString("video_source_order", null)
             ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }
             ?.ifEmpty { null }
             ?: DEFAULT_VIDEO_SOURCES.map { it.id }
+        // One-time migration: installs created before NSRPlay was deprioritized
+        // have it first in the persisted order. Move it to the end while
+        // keeping the relative order of every other provider.
+        if (!prefs.getBoolean("video_source_nsr_last_migrated", false)) {
+            order = order.filter { it != "nsr" } + "nsr"
+            prefs.edit()
+                .putString("video_source_order", order.joinToString(","))
+                .putBoolean("video_source_nsr_last_migrated", true)
+                .apply()
+        }
         val disabled = prefs.getStringSet("video_source_disabled", emptySet()) ?: emptySet()
         val ordered = order.mapNotNull { known[it] }
         val missing = DEFAULT_VIDEO_SOURCES.filter { it.id !in order }

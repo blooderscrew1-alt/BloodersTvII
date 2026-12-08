@@ -243,8 +243,9 @@ fun ExtensionsSettingsContent(
                     ExtensionBullet("1. Filtro de dominios publicitarios propio de la app.")
                     ExtensionBullet("2. Reglas declarativeNetRequest de cada extensión activa.")
                     ExtensionBullet("3. Content scripts y CSS de las extensiones en la página.")
-                    ExtensionBullet("4. Bloqueo de window.open, pop-ups y redirecciones automáticas.")
+                    ExtensionBullet("4. Pop-ups bloqueados por el WebView (sin parchear window.open, que los detectores comprueban).")
                     ExtensionBullet("5. Script de auto-skip de anuncios en vídeo.")
+                    ExtensionBullet("6. Capa invisible: los detectores de adblock no ven el bloqueo activo.")
                 }
             }
         }

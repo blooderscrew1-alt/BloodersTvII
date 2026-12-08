@@ -5,6 +5,7 @@ import android.util.JsonToken
 import com.example.data.model.CategoryInfo
 import com.example.data.model.ItemType
 import com.example.data.model.PlaylistItem
+import com.example.data.network.HttpClients
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -22,9 +23,11 @@ class XtreamCodesClient {
 
     private val httpClient: OkHttpClient by lazy {
         val builder = OkHttpClient.Builder()
+            .connectionPool(HttpClients.connectionPool)
             .connectTimeout(25, TimeUnit.SECONDS)
             .readTimeout(45, TimeUnit.SECONDS)
             .writeTimeout(25, TimeUnit.SECONDS)
+            .callTimeout(75, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
 

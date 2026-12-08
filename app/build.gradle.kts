@@ -37,10 +37,12 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.blooderstv.kjmnqx"
+    // Keep the same minimum SDK as the last known-good release (2.95): some
+    // TV-box installers reject manifest/API combinations they do not know.
     minSdk = 24
     targetSdk = 36
-    versionCode = 91
-    versionName = "2.88"
+    versionCode = 113
+    versionName = "3.10"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -78,6 +80,11 @@ android {
       storePassword = System.getenv("STORE_PASSWORD")
       keyAlias = "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
+      // Match the signing scheme of 2.95 (the last release the TV box accepts).
+      // Extra v1/v3 blocks made 2.98 unparseable on that installer.
+      enableV1Signing = false
+      enableV2Signing = true
+      enableV3Signing = false
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
@@ -152,6 +159,8 @@ dependencies {
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.hls)
   implementation(libs.androidx.media3.datasource)
+  // Android TV home screen (Watch Next / recommendations / channels row).
+  implementation(libs.androidx.tvprovider)
   // Uncomment to use Firestore:
   // implementation(libs.firebase.firestore)
 

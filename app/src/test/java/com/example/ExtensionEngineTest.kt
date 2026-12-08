@@ -195,4 +195,32 @@ class ExtensionEngineTest {
         assertTrue(extensions.any { it.id == "ext_ad_accelerator" && it.isEnabled })
         assertTrue(extensions.none { it.id == "ext_dark_reader" })
     }
+
+    @Test
+    fun `stealth adblock runs first and leaves no detectable patch behind`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val extensions = ExtensionEngine.loadExtensions(context)
+
+        val stealth = extensions.firstOrNull { it.id == "ext_adblock_stealth" }
+        assertTrue(stealth != null && stealth.isEnabled)
+        assertEquals("ext_adblock_stealth", extensions.first().id)
+
+        val script = ExtensionEngine.generateAllFramesScript(extensions)
+        assertTrue(script.contains("__bloodersStealthInstalled"))
+        assertTrue(script.contains("[native code]"))
+
+        val popupShield = extensions.first { it.id == "ext_popup_redirect_shield" }
+        assertFalse(popupShield.scriptContent.contains("window.open ="))
+        assertFalse(popupShield.scriptContent.contains("window.alert ="))
+    }
+
+    @Test
+    fun `built in cosmetic filters avoid generic bait selectors`() {
+        val context = ApplicationProvider.getApplicationContext<android.content.Context>()
+        val extensions = ExtensionEngine.loadExtensions(context)
+        val ublock = extensions.first { it.id == "ext_ublock_video" }
+        assertFalse(ublock.scriptContent.contains("[id*=\"ad-\"]"))
+        assertFalse(ublock.scriptContent.contains("[class*=\"ad-\"]"))
+        assertFalse(ublock.scriptContent.contains(".adsbygoogle"))
+    }
 }

@@ -21,6 +21,8 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -30,6 +32,7 @@ import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -43,12 +46,16 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -57,11 +64,11 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.FormatListBulleted
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -69,6 +76,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -80,10 +88,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -101,7 +111,10 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import com.example.BuildConfig
 import com.example.extensions.ExtensionEngine
+import com.example.data.nativeplayer.NativeHlsResolver
 import com.example.data.nativeplayer.UnlimplayResolver
+import com.example.data.tmdbembed.TmdbEmbedConfigStore
+import com.example.data.tmdbembed.TmdbEmbedSource
 import com.example.data.unlimplay.UnlimplayConfigStore
 import com.example.data.vimeus.VimeusConfigStore
 import com.example.data.webepisodes.WebEpisodeWatchStore
@@ -137,6 +150,7 @@ class PlayerWebActivity : ComponentActivity() {
         const val EXTRA_EPISODE_TITLES = "extra_episode_titles"
         const val EXTRA_EPISODE_INDEX = "extra_episode_index"
         const val EXTRA_EPISODE_WATCH_KEYS = "extra_episode_watch_keys"
+        const val EXTRA_IS_SERIES = "extra_is_series"
         const val EXTRA_DISABLE_BUILTIN_ADBLOCK = "extra_disable_builtin_adblock"
 
         /**
@@ -157,12 +171,14 @@ class PlayerWebActivity : ComponentActivity() {
             title: String,
             queueUrls: List<String> = emptyList(),
             queueTitles: List<String> = emptyList(),
-            queueIndex: Int = -1
+            queueIndex: Int = -1,
+            isSeries: Boolean = false
         ) {
             val intent = Intent(context, PlayerWebActivity::class.java).apply {
                 putExtra(EXTRA_URL, url)
                 putExtra(EXTRA_TITLE, title)
                 putExtra(EXTRA_USE_IFRAME, true)
+                putExtra(EXTRA_IS_SERIES, isSeries)
                 putExtra(EXTRA_DISABLE_BUILTIN_ADBLOCK, true)
                 // Keep the request same-origin with the embed host. Many
                 // providers reject a foreign referer when loading in a frame.
@@ -298,6 +314,8 @@ class PlayerWebActivity : ComponentActivity() {
                     }
                 }
 
+                // 120 ms woke the JS engine ~8x/s in every frame. 320 ms is
+                // still well under the Activity's 450 ms fallback deadline.
                 setInterval(function() {
                     try {
                         if (!window.BloodersKeys || !window.BloodersKeys.poll) return;
@@ -320,7 +338,7 @@ class PlayerWebActivity : ComponentActivity() {
                             }
                         } catch(e) {}
                     } catch(e) {}
-                }, 120);
+                }, 320);
             })();
         """.trimIndent()
 
@@ -345,6 +363,9 @@ class PlayerWebActivity : ComponentActivity() {
     private var startUrl: String = ""
     private var referer: String = DEFAULT_REFERER
     private var useIframe: Boolean = false
+    private var tmdbNativeSource: TmdbEmbedSource? = null
+    private var unlimplayNativeMode: Boolean = false
+    private var vimeusNativeMode: Boolean = false
     private var unlimplayEmbedMode: Boolean = false
     private var vimeusEmbedMode: Boolean = false
     private var vimeusFallbackTried: Boolean = false
@@ -357,7 +378,8 @@ class PlayerWebActivity : ComponentActivity() {
     private var episodeUrls: List<String> = emptyList()
     private var episodeTitles: List<String> = emptyList()
     private var episodeWatchKeys: List<String> = emptyList()
-    private var episodeIndex: Int = -1
+    private var episodeIndex by mutableIntStateOf(-1)
+    private var isSeries by mutableStateOf(false)
     private var lastAutoNextAt: Long = 0L
     private var lastEpisodeSwitchAt: Long = 0L
     // Set while the Compose bar (or another Compose button) owns the D-pad,
@@ -419,23 +441,31 @@ class PlayerWebActivity : ComponentActivity() {
         if (episodeIndex !in episodeUrls.indices) {
             episodeIndex = episodeUrls.indexOf(startUrl)
         }
+        isSeries = intent.getBooleanExtra(EXTRA_IS_SERIES, false)
         markCurrentEpisodeWatched()
         referer = intent.getStringExtra(EXTRA_REFERER).orEmpty().ifBlank { DEFAULT_REFERER }
         useIframe = intent.getBooleanExtra(EXTRA_USE_IFRAME, false)
-        // Unlimplay and Vimeus can be played two ways: the native ExoPlayer
-        // path (direct HLS read from the embed HTML) or the provider's own
-        // embed UI inside the WebView. Only the embed shows idioma,
-        // servidores, expandir and PiP, so the provider choice decides here.
-        unlimplayEmbedMode = useIframe &&
-            startUrl.isNotBlank() &&
+        // Every provider with a native/embed preference is decided here, not
+        // only in the detail screen. This also covers deep links, continue
+        // watching and any other entry point that opens PlayerWebActivity.
+        val tmdbSource = TmdbEmbedSource.fromEmbedUrl(startUrl)
+        tmdbNativeSource = tmdbSource?.takeIf {
+            TmdbEmbedConfigStore(applicationContext).playerMode(it.id) ==
+                TmdbEmbedConfigStore.PLAYER_MODE_NATIVE
+        }
+        unlimplayNativeMode = startUrl.isNotBlank() &&
             UnlimplayResolver.supports(startUrl) &&
             UnlimplayConfigStore(this).playerMode() ==
-            UnlimplayConfigStore.PLAYER_MODE_EMBED
-        vimeusEmbedMode = useIframe &&
-            startUrl.isNotBlank() &&
+            UnlimplayConfigStore.PLAYER_MODE_NATIVE
+        vimeusNativeMode = startUrl.isNotBlank() &&
             isVimeusHost(startUrl) &&
             VimeusConfigStore(this).playerMode() ==
-            VimeusConfigStore.PLAYER_MODE_EMBED
+            VimeusConfigStore.PLAYER_MODE_NATIVE
+        // Kept for the WebView UI: the provider bar is only shown in embed mode.
+        unlimplayEmbedMode = useIframe &&
+            UnlimplayResolver.supports(startUrl) && !unlimplayNativeMode
+        vimeusEmbedMode = useIframe &&
+            isVimeusHost(startUrl) && !vimeusNativeMode
         blockGamblingAds = getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
             .getBoolean("block_gambling_ads", true)
         videoFitMode = VideoFitMode.fromId(
@@ -495,6 +525,10 @@ class PlayerWebActivity : ComponentActivity() {
                     embeddedPlayer = useIframe,
                     exitHintVisible = exitHintVisible,
                     videoFitMode = videoFitMode,
+                    isSeries = isSeries,
+                    episodeTitles = episodeTitles,
+                    currentEpisodeIndex = episodeIndex,
+                    onSelectEpisode = { selectEpisode(it) },
                     onOpenVideoFit = { showVideoFitDialog = true },
                     onBack = { handleBack() },
                     onReload = { retry() },
@@ -528,12 +562,64 @@ class PlayerWebActivity : ComponentActivity() {
             errorMessage = "No se recibió un enlace de reproducción."
             isLoading = false
         } else {
-            if (UnlimplayResolver.supports(startUrl) &&
-                (!unlimplayEmbedMode || legacyWebView)
+            val tmdbSourceForNative = tmdbNativeSource
+            if (tmdbSourceForNative != null) {
+                // FacilitoPlay, MovieMaster and TukiPlay: honour the exact
+                // per-source setting even if playback did not start from the
+                // detail screen. Only fall back to the iframe when no direct
+                // stream could be resolved.
+                lifecycleScope.launch {
+                    isLoading = true
+                    loadProgress = 5
+                    val direct = withContext(Dispatchers.IO) {
+                        NativeHlsResolver.resolveTmdbEmbed(
+                            startUrl,
+                            tmdbSourceForNative.baseUrl + "/"
+                        )
+                    }
+                    if (!isFinishing && !isDestroyed) {
+                        if (direct != null) {
+                            startActivity(
+                                Intent(
+                                    this@PlayerWebActivity,
+                                    com.example.player.NativeHlsActivity::class.java
+                                )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_URL,
+                                        direct.url
+                                    )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_TITLE,
+                                        pageTitle
+                                    )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_REFERER,
+                                        direct.referer
+                                    )
+                                    .putExtra(
+                                        com.example.player.NativeHlsActivity.EXTRA_USER_AGENT,
+                                        direct.userAgent
+                                    )
+                            )
+                            finish()
+                        } else {
+                            Toast.makeText(
+                                this@PlayerWebActivity,
+                                "Este proveedor no ofrece enlace directo; se abre el embed.",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            loadStartUrl()
+                            scheduleLoadingFallback()
+                        }
+                    }
+                }
+            } else if (UnlimplayResolver.supports(startUrl) &&
+                (unlimplayNativeMode || legacyWebView)
             ) {
                 // Unlimplay exposes the real HLS list in its embed HTML.
                 // Reading it avoids the unresponsive in-iframe play button
-                // and gives ExoPlayer native D-pad controls.
+                // and gives ExoPlayer native D-pad controls. Embed mode now
+                // skips this branch entirely unless the WebView is too old.
                 lifecycleScope.launch {
                     isLoading = true
                     loadProgress = 5
@@ -563,18 +649,19 @@ class PlayerWebActivity : ComponentActivity() {
                                     )
                             )
                             finish()
-                            return@launch
+                        } else {
+                            loadStartUrl()
+                            scheduleLoadingFallback()
                         }
-                        loadStartUrl()
-                        scheduleLoadingFallback()
                     }
                 }
             } else if (
-                com.example.data.nativeplayer.NativeHlsResolver.supports(startUrl) &&
-                (legacyWebView || (isVimeusHost(startUrl) && !vimeusEmbedMode))
+                NativeHlsResolver.supports(startUrl) &&
+                (legacyWebView || vimeusNativeMode ||
+                    (isVimeusHost(startUrl) && !vimeusEmbedMode))
             ) {
                 lifecycleScope.launch {
-                    val nativeUrl = com.example.data.nativeplayer.NativeHlsResolver.resolve(startUrl)
+                    val nativeUrl = NativeHlsResolver.resolve(startUrl)
                     if (nativeUrl != null && !isFinishing) {
                         startActivity(
                             Intent(this@PlayerWebActivity, com.example.player.NativeHlsActivity::class.java)
@@ -869,20 +956,31 @@ class PlayerWebActivity : ComponentActivity() {
                 KeyEvent.KEYCODE_ENTER,
                 KeyEvent.KEYCODE_NUMPAD_ENTER,
                 KeyEvent.KEYCODE_SPACE -> {
-                    if (!composeControlFocused) {
+                    if (!composeControlFocused && !controlsVisible) {
                         if (firstPress) sendPlayerCommand("toggle")
                         return true
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (!composeControlFocused) {
+                    if (!composeControlFocused && !controlsVisible) {
                         sendPlayerCommand("seek:-10")
                         return true
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (!composeControlFocused) {
+                    if (!composeControlFocused && !controlsVisible) {
                         sendPlayerCommand("seek:10")
+                        return true
+                    }
+                }
+                // Up/down never change the content in the web player: they
+                // open the control bar so its buttons are reachable with the
+                // remote (movies, series and channels alike).
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    if (!composeControlFocused && !controlsVisible) {
+                        controlsVisible = true
+                        controlsFocusRequest++
                         return true
                     }
                 }
@@ -949,6 +1047,22 @@ class PlayerWebActivity : ComponentActivity() {
         errorMessage = null
         loadStartUrl()
         return true
+    }
+
+    /** Opens a chapter directly from the series list in the player. */
+    private fun selectEpisode(index: Int) {
+        if (index !in episodeUrls.indices || index == episodeIndex) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastEpisodeSwitchAt < EPISODE_SWITCH_COOLDOWN_MS) return
+        markCurrentEpisodeWatched()
+        lastEpisodeSwitchAt = now
+        episodeIndex = index
+        startUrl = episodeUrls[index]
+        pageTitle = episodeTitles.getOrNull(index) ?: pageTitle
+        isLoading = true
+        loadProgress = 0
+        errorMessage = null
+        loadStartUrl()
     }
 
     /**
@@ -1266,20 +1380,18 @@ class PlayerWebActivity : ComponentActivity() {
                 ) {
                     LegacyWebPatcher.responseFor(request)?.let { return it }
                 }
-                val mainFrameAd = request?.isForMainFrame == true &&
-                    PlayerAdBlocker.isAdUrl(url, blockGamblingAds)
+                // One scan instead of two: this callback runs for every single
+                // resource of every page, including large JS bundles.
+                val isAd = PlayerAdBlocker.isAdUrl(url, blockGamblingAds)
+                val mainFrameAd = request?.isForMainFrame == true && isAd
                 val blockedByExtension = !disableBuiltinAdblock &&
                     request?.isForMainFrame == false &&
                     extensionNetworkFilter.shouldBlock(url)
-                if (mainFrameAd ||
-                    (!disableBuiltinAdblock &&
-                        (PlayerAdBlocker.isAdUrl(url, blockGamblingAds) || blockedByExtension))
-                ) {
-                    return WebResourceResponse(
-                        "text/plain",
-                        "UTF-8",
-                        PlayerAdBlocker.createEmptyResponse()
-                    )
+                if (mainFrameAd || (!disableBuiltinAdblock && (isAd || blockedByExtension))) {
+                    // Neutral stubs instead of empty bodies: a missing/adblocked
+                    // resource is exactly what the providers' anti-adblock
+                    // scripts look for.
+                    return PlayerAdBlocker.createShieldResponse(url)
                 }
                 return super.shouldInterceptRequest(view, request)
             }
@@ -1335,6 +1447,11 @@ class PlayerWebActivity : ComponentActivity() {
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
+                if (!disableBuiltinAdblock) {
+                    // Early anti-detection pass for WebViews without
+                    // DOCUMENT_START_SCRIPT support. Idempotent.
+                    view?.evaluateJavascript(AdBlockStealth.SCRIPT, null)
+                }
                 if (url != null) {
                     val extensionScript =
                         ExtensionEngine.generateInjectionScript(activeExtensions, url)
@@ -1349,6 +1466,7 @@ class PlayerWebActivity : ComponentActivity() {
                 isLoading = false
                 loadProgress = 100
                 if (!disableBuiltinAdblock) {
+                    view?.evaluateJavascript(AdBlockStealth.SCRIPT, null)
                     view?.evaluateJavascript(PlayerAdBlocker.PAGE_SCRIPT, null)
                 }
                 view?.evaluateJavascript(PlayerAdBlocker.AUTOPLAY_SCRIPT, null)
@@ -1445,6 +1563,39 @@ class PlayerWebActivity : ComponentActivity() {
                 // The wrapper document has no title of its own and reports
                 // "about:blank"; never show that instead of the channel name.
                 if (isUsablePageTitle(title)) pageTitle = title!!
+            }
+
+            // JS dialogs are answered natively instead of patching
+            // window.alert/window.confirm, which anti-adblock scripts detect.
+            override fun onJsAlert(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                result?.confirm()
+                return true
+            }
+
+            override fun onJsConfirm(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                result: JsResult?
+            ): Boolean {
+                result?.cancel()
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?
+            ): Boolean {
+                result?.cancel()
+                return true
             }
 
             override fun onShowCustomView(view: View?, callback: WebChromeClient.CustomViewCallback?) {
@@ -1693,6 +1844,10 @@ private fun PlayerWebScreen(
     embeddedPlayer: Boolean,
     exitHintVisible: Boolean,
     videoFitMode: VideoFitMode,
+    isSeries: Boolean,
+    episodeTitles: List<String>,
+    currentEpisodeIndex: Int,
+    onSelectEpisode: (Int) -> Unit,
     onOpenVideoFit: () -> Unit,
     onBack: () -> Unit,
     onReload: () -> Unit,
@@ -1709,23 +1864,48 @@ private fun PlayerWebScreen(
     var shareVisible by remember { mutableStateOf(false) }
     var pointerHintVisible by remember { mutableStateOf(false) }
     var webControlsHintVisible by remember { mutableStateOf(false) }
+    var episodeListVisible by remember { mutableStateOf(false) }
+    var selectedEpisode by remember { mutableIntStateOf(currentEpisodeIndex.coerceAtLeast(0)) }
+    val episodeListState = rememberLazyListState()
+    val episodeListFocusRequester = remember { FocusRequester() }
     val topBarFocusRequester = remember { FocusRequester() }
     var topBarFocused by remember { mutableStateOf(false) }
     var handleFocused by remember { mutableStateOf(false) }
-    var fitButtonFocused by remember { mutableStateOf(false) }
     var handleFocusRequest by remember { mutableIntStateOf(0) }
+    val showEpisodeListButton = isSeries && episodeTitles.size > 1
 
-    // The Activity needs to know when a Compose button owns the D-pad: only
+    // The Activity needs to know when a Compose control owns the D-pad: only
     // then OK/left/right must navigate the UI instead of the video.
-    LaunchedEffect(topBarFocused, handleFocused, fitButtonFocused) {
-        onComposeFocusChanged(topBarFocused || handleFocused || fitButtonFocused)
+    LaunchedEffect(topBarFocused, handleFocused, episodeListVisible) {
+        onComposeFocusChanged(topBarFocused || handleFocused || episodeListVisible)
+    }
+
+    LaunchedEffect(currentEpisodeIndex) {
+        if (currentEpisodeIndex >= 0) selectedEpisode = currentEpisodeIndex
+    }
+
+    LaunchedEffect(showEpisodeListButton) {
+        if (!showEpisodeListButton) episodeListVisible = false
+    }
+
+    LaunchedEffect(episodeListVisible) {
+        if (episodeListVisible) {
+            delay(80)
+            runCatching { episodeListFocusRequester.requestFocus() }
+        }
+    }
+
+    LaunchedEffect(selectedEpisode) {
+        if (episodeListVisible) {
+            runCatching { episodeListState.animateScrollToItem(selectedEpisode) }
+        }
     }
 
     BackHandler {
-        if (shareVisible) {
-            shareVisible = false
-        } else {
-            onBack()
+        when {
+            episodeListVisible -> episodeListVisible = false
+            shareVisible -> shareVisible = false
+            else -> onBack()
         }
     }
 
@@ -1799,12 +1979,14 @@ private fun PlayerWebScreen(
                 .testTag("nsrplay_webview")
         )
 
-        if (!isPip && !isFullscreenVideo) {
+        if (!isPip && !isFullscreenVideo && controlsVisible) {
             // A compact floating control stays over the provider's own UI. It
             // is separate from the top bar so it does not compete with the web
-            // player's language/server controls. It remains visible even when
-            // the app controls auto-hide, because provider fullscreen modes
-            // often cover the rest of the Compose UI.
+            // player's language/server controls. It follows the same auto-hide
+            // cycle as the bar: it disappears with the controls after the
+            // timeout (or with MENU) and comes back when controls are shown,
+            // so the yellow "sin barras negras" badge never stays on screen
+            // permanently. The same action remains reachable from the bar.
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
@@ -1818,9 +2000,8 @@ private fun PlayerWebScreen(
                         else Color(0x55FFFFFF),
                         shape = CircleShape
                     )
+                    .focusProperties { canFocus = false }
                     .clickable(onClick = onOpenVideoFit)
-                    .onFocusChanged { fitButtonFocused = it.hasFocus }
-                    .focusable()
                     .testTag("player_video_fit_button"),
                 contentAlignment = Alignment.Center
             ) {
@@ -1903,8 +2084,12 @@ private fun PlayerWebScreen(
                     desktopMode = desktopMode,
                     playbackSpeed = playbackSpeed,
                     pointerMode = pointerMode,
+                    videoFitMode = videoFitMode,
+                    showEpisodeList = showEpisodeListButton,
+                    onOpenEpisodeList = { episodeListVisible = true },
+                    takeFocus = !episodeListVisible,
                     focusRequester = topBarFocusRequester,
-                    onControlFocused = { topBarFocused = true },
+                    onFocusChanged = { topBarFocused = it },
                     onBack = onBack,
                     onReload = onReload,
                     onToggleDesktop = onToggleDesktop,
@@ -1912,6 +2097,7 @@ private fun PlayerWebScreen(
                     onEnterPip = onEnterPip,
                     onTogglePointer = onTogglePointer,
                     onShare = { shareVisible = true },
+                    onOpenVideoFit = onOpenVideoFit,
                     onHide = onHideControls,
                     onClose = onClose
                 )
@@ -1930,6 +2116,19 @@ private fun PlayerWebScreen(
                         }
                         .onFocusChanged { handleFocused = it.hasFocus }
                         .focusable()
+                        .onPreviewKeyEvent { event ->
+                            val native = event.nativeKeyEvent
+                            if (native.action == KeyEvent.ACTION_DOWN &&
+                                (native.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
+                                    native.keyCode == KeyEvent.KEYCODE_DPAD_UP)
+                            ) {
+                                onShowControls()
+                                handleFocusRequest++
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         .testTag("player_controls_handle"),
                     contentAlignment = Alignment.Center
                 ) {
@@ -1939,6 +2138,129 @@ private fun PlayerWebScreen(
                         tint = Color.White,
                         modifier = Modifier.size(20.dp)
                     )
+                }
+            }
+        }
+
+        if (episodeListVisible && showEpisodeListButton && !isPip && !isFullscreenVideo) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .fillMaxHeight()
+                    .width(300.dp)
+                    .background(Color(0xF00B1319))
+                    .border(1.dp, Color(0xFF1E2F3F))
+                    .padding(12.dp)
+                    .focusRequester(episodeListFocusRequester)
+                    .focusable()
+                    .onPreviewKeyEvent { event ->
+                        val native = event.nativeKeyEvent
+                        if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                        val last = episodeTitles.lastIndex
+                        when (native.keyCode) {
+                            KeyEvent.KEYCODE_DPAD_UP -> {
+                                selectedEpisode = if (selectedEpisode <= 0) last else selectedEpisode - 1
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_DOWN -> {
+                                selectedEpisode = if (selectedEpisode >= last) 0 else selectedEpisode + 1
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                selectedEpisode = if (selectedEpisode <= 0) last else selectedEpisode - 1
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                selectedEpisode = if (selectedEpisode >= last) 0 else selectedEpisode + 1
+                                true
+                            }
+                            KeyEvent.KEYCODE_DPAD_CENTER,
+                            KeyEvent.KEYCODE_ENTER,
+                            KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                                if (native.repeatCount == 0) {
+                                    onSelectEpisode(selectedEpisode)
+                                    episodeListVisible = false
+                                    onHideControls()
+                                }
+                                true
+                            }
+                            KeyEvent.KEYCODE_BACK, KeyEvent.KEYCODE_ESCAPE,
+                            KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_TV_CONTENTS_MENU -> {
+                                episodeListVisible = false
+                                true
+                            }
+                            else -> false
+                        }
+                    }
+            ) {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Capítulos (${episodeTitles.size})",
+                            color = Color(0xFFCCFF00),
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        androidx.compose.material3.IconButton(
+                            onClick = { episodeListVisible = false }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Cerrar lista",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.size(8.dp))
+                    LazyColumn(
+                        state = episodeListState,
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        itemsIndexed(episodeTitles, key = { index, _ -> "ep:$index" }) { index, label ->
+                            val current = index == currentEpisodeIndex
+                            val focused = index == selectedEpisode
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(if (current) Color(0xFFCCFF00) else Color(0xFF131E28))
+                                    .border(
+                                        width = if (focused) 2.dp else 1.dp,
+                                        color = if (focused) Color(0xFFCCFF00) else Color.Transparent,
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable {
+                                        onSelectEpisode(index)
+                                        episodeListVisible = false
+                                        onHideControls()
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${index + 1}",
+                                    color = if (current) Color.Black else Color(0xFF8F9DAA),
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.width(28.dp)
+                                )
+                                Text(
+                                    text = label,
+                                    color = if (current) Color.Black else Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (current) FontWeight.Bold else FontWeight.Normal,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2036,8 +2358,12 @@ private fun PlayerTopBar(
     desktopMode: Boolean,
     playbackSpeed: Float,
     pointerMode: Boolean,
+    videoFitMode: VideoFitMode,
+    showEpisodeList: Boolean,
+    onOpenEpisodeList: () -> Unit,
+    takeFocus: Boolean,
     focusRequester: FocusRequester,
-    onControlFocused: () -> Unit,
+    onFocusChanged: (Boolean) -> Unit,
     onBack: () -> Unit,
     onReload: () -> Unit,
     onToggleDesktop: () -> Unit,
@@ -2045,9 +2371,42 @@ private fun PlayerTopBar(
     onEnterPip: () -> Unit,
     onTogglePointer: () -> Unit,
     onShare: () -> Unit,
+    onOpenVideoFit: () -> Unit,
     onHide: () -> Unit,
     onClose: () -> Unit
 ) {
+    // The bar keeps the D-pad focus itself and moves an index highlight across
+    // its buttons. They are not focusable, so Compose focus search can never
+    // leave the bar or lose a key while it is open.
+    var selected by remember { mutableIntStateOf(0) }
+    val actions: List<() -> Unit> = listOf(
+        onBack,
+        onReload,
+        onShare,
+        onTogglePointer,
+        onCycleSpeed,
+        onOpenVideoFit,
+        onToggleDesktop,
+        onEnterPip,
+        if (showEpisodeList) onOpenEpisodeList else null,
+        onClose
+    ).filterNotNull()
+    val count = actions.size
+    val episodeActionIndex = if (showEpisodeList) 8 else -1
+    val closeActionIndex = count - 1
+
+    LaunchedEffect(takeFocus) {
+        if (!takeFocus) return@LaunchedEffect
+        selected = 0
+        // FocusRequester needs one composition before it can take focus.
+        delay(80)
+        if (takeFocus) runCatching { focusRequester.requestFocus() }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { onFocusChanged(false) }
+    }
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -2056,14 +2415,50 @@ private fun PlayerTopBar(
                     colors = listOf(Color(0xE6000000), Color(0x99000000), Color.Transparent)
                 )
             )
-            .padding(horizontal = 8.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .padding(horizontal = 8.dp, vertical = 10.dp)
+            .focusRequester(focusRequester)
+            .onFocusChanged { onFocusChanged(it.isFocused) }
+            .focusable()
+            .onPreviewKeyEvent { event ->
+                val native = event.nativeKeyEvent
+                if (native.action != KeyEvent.ACTION_DOWN) return@onPreviewKeyEvent false
+                val firstPress = native.repeatCount == 0
+                when (native.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        selected = (selected - 1 + count) % count
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        selected = (selected + 1) % count
+                        true
+                    }
+                    // Up/down leave the menu and give the D-pad back to the
+                    // video (seek with left/right). MENU also hides it.
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        onHide()
+                        true
+                    }
+                    KeyEvent.KEYCODE_MENU, KeyEvent.KEYCODE_TV_CONTENTS_MENU -> {
+                        onHide()
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (firstPress) actions.getOrNull(selected)?.invoke()
+                        true
+                    }
+                    else -> false
+                }
+            },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         ControlIcon(
             icon = Icons.Default.ArrowBack,
             description = "Volver",
-            modifier = Modifier.focusRequester(focusRequester),
-            onFocused = onControlFocused,
+            selected = selected == 0,
             onClick = onBack
         )
 
@@ -2091,7 +2486,7 @@ private fun PlayerTopBar(
         ControlIcon(
             icon = Icons.Default.Refresh,
             description = "Recargar",
-            onFocused = onControlFocused,
+            selected = selected == 1,
             onClick = onReload
         )
 
@@ -2099,7 +2494,7 @@ private fun PlayerTopBar(
         ControlIcon(
             icon = Icons.Default.Share,
             description = "Compartir video",
-            onFocused = onControlFocused,
+            selected = selected == 2,
             onClick = onShare
         )
 
@@ -2107,8 +2502,8 @@ private fun PlayerTopBar(
         ControlIcon(
             icon = Icons.Default.AdsClick,
             description = "Puntero para controles web",
+            selected = selected == 3,
             tint = if (pointerMode) Color(0xFFCCFF00) else Color.White,
-            onFocused = onControlFocused,
             onClick = onTogglePointer
         )
 
@@ -2116,9 +2511,17 @@ private fun PlayerTopBar(
             modifier = Modifier
                 .size(38.dp)
                 .clip(CircleShape)
+                .background(
+                    if (selected == 4) Color(0xFFCCFF00).copy(alpha = 0.18f)
+                    else Color.Transparent
+                )
+                .border(
+                    width = if (selected == 4) 2.dp else 1.dp,
+                    color = if (selected == 4) Color(0xFFCCFF00) else Color.Transparent,
+                    shape = CircleShape
+                )
+                .focusProperties { canFocus = false }
                 .clickable(onClick = onCycleSpeed)
-                .onFocusChanged { if (it.hasFocus) onControlFocused() }
-                .focusable()
                 .testTag("player_speed_button"),
             contentAlignment = Alignment.Center
         ) {
@@ -2134,25 +2537,44 @@ private fun PlayerTopBar(
             )
         }
 
+        // Same "sin barras negras" dialog as the floating shortcut, now
+        // reachable with the remote from the bar.
+        ControlIcon(
+            icon = Icons.Default.AspectRatio,
+            description = "Sin barras negras: ${videoFitMode.label}",
+            selected = selected == 5,
+            tint = if (videoFitMode.isActive) Color(0xFFCCFF00) else Color.White,
+            onClick = onOpenVideoFit
+        )
+
         ControlIcon(
             icon = Icons.Default.DesktopWindows,
             description = "Modo escritorio",
+            selected = selected == 6,
             tint = if (desktopMode) Color(0xFFCCFF00) else Color.White,
-            onFocused = onControlFocused,
             onClick = onToggleDesktop
         )
 
         ControlIcon(
             icon = Icons.Default.PictureInPicture,
             description = "Picture in picture",
-            onFocused = onControlFocused,
+            selected = selected == 7,
             onClick = onEnterPip
         )
+
+        if (showEpisodeList) {
+            ControlIcon(
+                icon = Icons.Default.FormatListBulleted,
+                description = "Lista de capítulos",
+                selected = selected == episodeActionIndex,
+                onClick = onOpenEpisodeList
+            )
+        }
 
         ControlIcon(
             icon = Icons.Default.Close,
             description = "Cerrar reproductor",
-            onFocused = onControlFocused,
+            selected = selected == closeActionIndex,
             onClick = onClose
         )
     }
@@ -2162,24 +2584,32 @@ private fun PlayerTopBar(
 private fun ControlIcon(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     description: String,
+    selected: Boolean,
     tint: Color = Color.White,
     modifier: Modifier = Modifier,
-    onFocused: () -> Unit = {},
     onClick: () -> Unit
 ) {
     Box(
         modifier = modifier
             .size(38.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
-            .onFocusChanged { if (it.hasFocus) onFocused() }
-            .focusable(),
+            .background(
+                if (selected) Color(0xFFCCFF00).copy(alpha = 0.18f)
+                else Color.Transparent
+            )
+            .border(
+                width = if (selected) 2.dp else 1.dp,
+                color = if (selected) Color(0xFFCCFF00) else Color.Transparent,
+                shape = CircleShape
+            )
+            .focusProperties { canFocus = false }
+            .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = description,
-            tint = tint,
+            tint = if (selected) Color(0xFFCCFF00) else tint,
             modifier = Modifier.size(19.dp)
         )
     }

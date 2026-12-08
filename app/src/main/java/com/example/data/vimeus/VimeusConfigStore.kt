@@ -84,6 +84,16 @@ class VimeusConfigStore(context: Context) {
         const val PLAYER_MODE_NATIVE = "native"
         const val PLAYER_MODE_EMBED = "embed"
 
-        fun normalizeBaseUrl(url: String): String = url.trim().trimEnd('/')
+        fun normalizeBaseUrl(url: String): String {
+            val clean = url.trim().trimEnd('/')
+            // vimeus.com disappeared (NXDOMAIN); the service lives on
+            // vimeus.net. Migrate any value stored by an older install so the
+            // user does not keep hitting the dead domain.
+            return if (clean.contains("vimeus.com", ignoreCase = true)) {
+                clean.replace(Regex("(?i)vimeus\\.com"), "vimeus.net")
+            } else {
+                clean
+            }
+        }
     }
 }

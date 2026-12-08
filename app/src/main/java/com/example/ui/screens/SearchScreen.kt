@@ -96,12 +96,14 @@ import com.example.data.unlimplay.UnlimplayType
 import com.example.data.vimeus.VimeusMedia
 import com.example.data.vimeus.VimeusRepository
 import com.example.data.vimeus.VimeusType
+import com.example.ui.components.IptvBadgeColor
 import com.example.ui.components.MovieMasterBadgeColor
 import com.example.ui.components.NsrBadgeColor
 import com.example.ui.components.SearchPosterCarousel
 import com.example.ui.components.SearchPosterItem
 import com.example.ui.components.UnlimplayBadgeColor
 import com.example.ui.components.VimeusBadgeColor
+import com.example.ui.components.contentTypeLabelColor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -113,7 +115,7 @@ fun SearchScreen(
     primaryColor: Color = Color(0xFFCCFF00),
     modifier: Modifier = Modifier
 ) {
-    val allItems by repository.items.collectAsState()
+    val allItems by repository.visibleItems.collectAsState()
     val history by repository.history.collectAsState()
     val watchedNsr by repository.watchedNsr.collectAsState()
     val watchedVimeus by repository.vimeusWatched.collectAsState()
@@ -442,26 +444,37 @@ fun SearchScreen(
     val iptvPosterItems = remember(iptvResults, watchedIds) {
         iptvResults.map { result ->
             when (result) {
-                is IptvSearchResult.Single -> SearchPosterItem(
-                    key = "iptv:${result.item.id}",
-                    title = result.item.name,
-                    posterUrl = result.item.logoUrl,
-                    typeLabel = when (result.item.type) {
+                is IptvSearchResult.Single -> {
+                    // A single search hit of a series is one episode/chapter;
+                    // grouped results are the series itself.
+                    val typeLabel = when (result.item.type) {
                         ItemType.LIVE -> "Canal"
                         ItemType.MOVIE -> "Película"
-                        ItemType.SERIES -> "Serie"
+                        ItemType.SERIES -> "Capítulo"
                         ItemType.ADULT -> "Adulto"
-                    },
-                    subtitle = result.item.category,
-                    isWatched = watchedIds.contains(result.item.id)
-                )
+                    }
+                    SearchPosterItem(
+                        key = "iptv:${result.item.id}",
+                        title = result.item.name,
+                        posterUrl = result.item.logoUrl,
+                        typeLabel = typeLabel,
+                        typeColor = contentTypeLabelColor(typeLabel),
+                        subtitle = result.item.category,
+                        isWatched = watchedIds.contains(result.item.id),
+                        sourceLabel = "IPTV",
+                        sourceColor = IptvBadgeColor
+                    )
+                }
                 is IptvSearchResult.SeriesGroup -> SearchPosterItem(
                     key = "iptv:series:${result.series.key}",
                     title = result.series.title,
                     posterUrl = result.series.posterUrl,
                     typeLabel = "Serie",
+                    typeColor = contentTypeLabelColor("Serie"),
                     subtitle = "${result.series.episodes.size} episodios · ${result.series.category}",
-                    isWatched = false
+                    isWatched = false,
+                    sourceLabel = "IPTV",
+                    sourceColor = IptvBadgeColor
                 )
             }
         }
@@ -469,40 +482,48 @@ fun SearchScreen(
 
     val vimeusPosterItems = remember(showVimeus, vimeusVisibleResults, watchedVimeus) {
         if (!showVimeus) emptyList() else vimeusVisibleResults.map { media ->
+            val typeLabel = when (media.type) {
+                VimeusType.MOVIE -> "Película"
+                VimeusType.SERIES -> "Serie"
+                VimeusType.ANIME -> "Anime"
+            }
             SearchPosterItem(
                 key = "vimeus:${media.id}",
                 title = media.title,
                 posterUrl = media.posterUrl,
-                typeLabel = when (media.type) {
-                    VimeusType.MOVIE -> "Película"
-                    VimeusType.SERIES -> "Serie"
-                    VimeusType.ANIME -> "Anime"
-                },
+                typeLabel = typeLabel,
+                typeColor = contentTypeLabelColor(typeLabel),
                 subtitle = listOfNotNull(
                     media.year,
                     media.totalSeasons.takeIf { it > 0 }?.let { "${it} temp." }
                 ).joinToString(" · ").ifBlank { null },
-                isWatched = watchedVimeus.contains(media.watchKey())
+                isWatched = watchedVimeus.contains(media.watchKey()),
+                sourceLabel = "VIMEUS",
+                sourceColor = VimeusBadgeColor
             )
         }
     }
 
     val unlimplayPosterItems = remember(showUnlimplay, unlimplayVisibleResults, watchedUnlimplay) {
         if (!showUnlimplay) emptyList() else unlimplayVisibleResults.map { media ->
+            val typeLabel = when (media.type) {
+                UnlimplayType.MOVIE -> "Película"
+                UnlimplayType.SERIES -> "Serie"
+                UnlimplayType.ANIME -> "Anime"
+            }
             SearchPosterItem(
                 key = "unlimplay:${media.id}",
                 title = media.title,
                 posterUrl = media.posterUrl,
-                typeLabel = when (media.type) {
-                    UnlimplayType.MOVIE -> "Película"
-                    UnlimplayType.SERIES -> "Serie"
-                    UnlimplayType.ANIME -> "Anime"
-                },
+                typeLabel = typeLabel,
+                typeColor = contentTypeLabelColor(typeLabel),
                 subtitle = listOfNotNull(
                     media.year,
                     media.rating?.let { "★. %.1f".format(it) }
                 ).joinToString(" · ").ifBlank { null },
-                isWatched = watchedUnlimplay.contains(media.watchKey())
+                isWatched = watchedUnlimplay.contains(media.watchKey()),
+                sourceLabel = "UNLIMPLAY",
+                sourceColor = UnlimplayBadgeColor
             )
         }
     }
@@ -513,20 +534,24 @@ fun SearchScreen(
     val facilitoplayBadgeColor = Color(0xFF00C2A8)
     val facilitoplayPosterItems = remember(showFacilitoplay, unlimplayVisibleResults) {
         if (!showFacilitoplay) emptyList() else unlimplayVisibleResults.map { media ->
+            val typeLabel = when (media.type) {
+                UnlimplayType.MOVIE -> "Película"
+                UnlimplayType.SERIES -> "Serie"
+                UnlimplayType.ANIME -> "Anime"
+            }
             SearchPosterItem(
                 key = "facilitoplay:${media.id}",
                 title = media.title,
                 posterUrl = media.posterUrl,
-                typeLabel = when (media.type) {
-                    UnlimplayType.MOVIE -> "Película"
-                    UnlimplayType.SERIES -> "Serie"
-                    UnlimplayType.ANIME -> "Anime"
-                },
+                typeLabel = typeLabel,
+                typeColor = contentTypeLabelColor(typeLabel),
                 subtitle = listOfNotNull(
                     media.year,
                     media.rating?.let { "★. %.1f".format(it) }
                 ).joinToString(" · ").ifBlank { null },
-                isWatched = false
+                isWatched = false,
+                sourceLabel = "FACILITOPLAY",
+                sourceColor = facilitoplayBadgeColor
             )
         }
     }
@@ -534,20 +559,24 @@ fun SearchScreen(
     val movieMasterBadgeColor = MovieMasterBadgeColor
     val movieMasterPosterItems = remember(showMovieMaster, unlimplayVisibleResults) {
         if (!showMovieMaster) emptyList() else unlimplayVisibleResults.map { media ->
+            val typeLabel = when (media.type) {
+                UnlimplayType.MOVIE -> "Película"
+                UnlimplayType.SERIES -> "Serie"
+                UnlimplayType.ANIME -> "Anime"
+            }
             SearchPosterItem(
                 key = "moviemaster:${media.id}",
                 title = media.title,
                 posterUrl = media.posterUrl,
-                typeLabel = when (media.type) {
-                    UnlimplayType.MOVIE -> "Película"
-                    UnlimplayType.SERIES -> "Serie"
-                    UnlimplayType.ANIME -> "Anime"
-                },
+                typeLabel = typeLabel,
+                typeColor = contentTypeLabelColor(typeLabel),
                 subtitle = listOfNotNull(
                     media.year,
                     media.rating?.let { "★ %.1f".format(it) }
                 ).joinToString(" · ").ifBlank { null },
-                isWatched = false
+                isWatched = false,
+                sourceLabel = "MOVIEMASTER",
+                sourceColor = movieMasterBadgeColor
             )
         }
     }
@@ -555,36 +584,44 @@ fun SearchScreen(
     val tukiplayBadgeColor = Color(0xFFFFB300)
     val tukiplayPosterItems = remember(showTukiplay, unlimplayVisibleResults) {
         if (!showTukiplay) emptyList() else unlimplayVisibleResults.map { media ->
+            val typeLabel = when (media.type) {
+                UnlimplayType.MOVIE -> "Película"
+                UnlimplayType.SERIES -> "Serie"
+                UnlimplayType.ANIME -> "Anime"
+            }
             SearchPosterItem(
                 key = "tukiplay:${media.id}",
                 title = media.title,
                 posterUrl = media.posterUrl,
-                typeLabel = when (media.type) {
-                    UnlimplayType.MOVIE -> "Película"
-                    UnlimplayType.SERIES -> "Serie"
-                    UnlimplayType.ANIME -> "Anime"
-                },
+                typeLabel = typeLabel,
+                typeColor = contentTypeLabelColor(typeLabel),
                 subtitle = listOfNotNull(
                     media.year,
                     media.rating?.let { "★ %.1f".format(it) }
                 ).joinToString(" · ").ifBlank { null },
-                isWatched = false
+                isWatched = false,
+                sourceLabel = "TUKIPLAY",
+                sourceColor = tukiplayBadgeColor
             )
         }
     }
 
     val nsrPosterItems = remember(showNsr, nsrVisibleResults, watchedNsr) {
         if (!showNsr) emptyList() else nsrVisibleResults.map { media ->
+            val typeLabel = if (media.type == NsrMediaType.SERIES) "Serie" else "Película"
             SearchPosterItem(
                 key = "nsr:${media.slug}",
                 title = media.title,
                 posterUrl = media.posterOrNull,
-                typeLabel = if (media.type == NsrMediaType.SERIES) "Serie" else "Película",
+                typeLabel = typeLabel,
+                typeColor = contentTypeLabelColor(typeLabel),
                 subtitle = listOfNotNull(
                     media.year,
                     media.rating?.let { "★. $it" }
                 ).joinToString(" · ").ifBlank { null },
-                isWatched = watchedNsr.contains(media.watchKey())
+                isWatched = watchedNsr.contains(media.watchKey()),
+                sourceLabel = "NSRPLAY",
+                sourceColor = NsrBadgeColor
             )
         }
     }
@@ -893,7 +930,7 @@ fun SearchScreen(
                 contentPadding = PaddingValues(end = 12.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                items(listOf("Todo", "Canales", "Películas", "Series")) { filter ->
+                items(listOf("Todo", "Canales", "Películas", "Series"), key = { it }) { filter ->
                     val isSelected = selectedFilter == filter
                     FilterChip(
                         selected = isSelected,
@@ -940,19 +977,13 @@ fun SearchScreen(
                 fontSize = 9.sp,
                 fontWeight = FontWeight.Bold
             )
-            Slider(
-                value = posterScale,
-                onValueChange = { posterScale = it },
-                onValueChangeFinished = { repository.setSearchPosterScale(posterScale) },
-                valueRange = 0f..1f,
-                colors = SliderDefaults.colors(
-                    thumbColor = primaryColor,
-                    activeTrackColor = primaryColor,
-                    inactiveTrackColor = Color(0xFF2A3947)
-                ),
-                modifier = Modifier
-                    .width(116.dp)
-                    .testTag("search_poster_size_slider")
+            PosterScaleSlider(
+                initialScale = posterScale,
+                primaryColor = primaryColor,
+                onCommit = { scale ->
+                    posterScale = scale
+                    repository.setSearchPosterScale(scale)
+                }
             )
             Text(
                 text = "A",
@@ -1115,7 +1146,7 @@ fun SearchScreen(
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
                 if (iptvResults.isNotEmpty()) {
-                    item {
+                    item(key = "iptv_header") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(bottom = 2.dp)
@@ -1142,7 +1173,7 @@ fun SearchScreen(
                             )
                         }
                     }
-                    item {
+                    item(key = "iptv_carousel") {
                         SearchPosterCarousel(
                             items = iptvPosterItems,
                             accentColor = NsrBadgeColor,
@@ -1164,7 +1195,7 @@ fun SearchScreen(
                 }
 
                 providerSections.forEach { section ->
-                    item {
+                    item(key = "${section.id}_header") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             modifier = Modifier.padding(top = 10.dp)
@@ -1201,7 +1232,7 @@ fun SearchScreen(
                     }
 
                     if (section.isLoading) {
-                        item {
+                        item(key = "${section.id}_loading") {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.padding(vertical = 10.dp)
@@ -1222,7 +1253,7 @@ fun SearchScreen(
                     }
 
                     section.error?.let { message ->
-                        item {
+                        item(key = "${section.id}_error") {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
                                     text = message,
@@ -1238,7 +1269,7 @@ fun SearchScreen(
                     }
 
                     if (!section.isLoading && section.error == null && section.resultCount == 0) {
-                        item {
+                        item(key = "${section.id}_empty") {
                             Text(
                                 text = section.emptyMessage,
                                 color = Color(0xFF7F8F9F),
@@ -1248,7 +1279,7 @@ fun SearchScreen(
                     }
 
                     if (section.items.isNotEmpty()) {
-                        item {
+                        item(key = "${section.id}_carousel") {
                             SearchPosterCarousel(
                                 items = section.items,
                                 accentColor = section.badgeColor,
@@ -1269,6 +1300,34 @@ fun SearchScreen(
 
 
 
+
+/**
+ * Keeps the drag value local so sliding it does not recompose every search
+ * result section; the parent only sees the committed value.
+ */
+@Composable
+private fun PosterScaleSlider(
+    initialScale: Float,
+    primaryColor: Color,
+    onCommit: (Float) -> Unit
+) {
+    var draftScale by remember { mutableFloatStateOf(initialScale) }
+    LaunchedEffect(initialScale) { draftScale = initialScale }
+    Slider(
+        value = draftScale,
+        onValueChange = { draftScale = it },
+        onValueChangeFinished = { onCommit(draftScale) },
+        valueRange = 0f..1f,
+        colors = SliderDefaults.colors(
+            thumbColor = primaryColor,
+            activeTrackColor = primaryColor,
+            inactiveTrackColor = Color(0xFF2A3947)
+        ),
+        modifier = Modifier
+            .width(116.dp)
+            .testTag("search_poster_size_slider")
+    )
+}
 
 private data class ProviderSectionUi(
     val id: String,

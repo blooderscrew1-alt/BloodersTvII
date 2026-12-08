@@ -3,7 +3,6 @@ package com.example.ui.components
 import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -17,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.player.ExternalPlayerManager
 
 /**
  * Small helper shared by the fullscreen players.
@@ -45,21 +45,8 @@ fun shareVideoLink(context: Context, url: String, title: String) {
     }
 }
 
-fun openVideoFullscreen(context: Context, url: String) {
-    if (url.isBlank()) return
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    try {
-        context.startActivity(
-            Intent.createChooser(intent, "Abrir video en pantalla completa")
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
-    } catch (_: ActivityNotFoundException) {
-        Toast.makeText(context, "No hay un reproductor o navegador instalado", Toast.LENGTH_SHORT).show()
-    } catch (_: Throwable) {
-        Toast.makeText(context, "No se pudo abrir el video", Toast.LENGTH_SHORT).show()
-    }
+fun openVideoFullscreen(context: Context, url: String, title: String = "Video") {
+    ExternalPlayerManager.open(context, url, title, manual = true)
 }
 
 @Composable
@@ -116,7 +103,7 @@ fun VideoShareDialog(
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                 TextButton(
                     onClick = {
-                        openVideoFullscreen(context, url)
+                        openVideoFullscreen(context, url, title)
                         onDismiss()
                     }
                 ) {

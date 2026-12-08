@@ -20,3 +20,8 @@
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
 
+# Keep every class and member, but allow R8 to shorten names. Previous releases
+# retained all code so reflective/dynamic code was never stripped; plain
+# shrinking produced an incomplete APK and runtime errors.
+-keep,allowobfuscation class ** { *; }
+

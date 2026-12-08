@@ -57,7 +57,8 @@ import kotlinx.coroutines.launch
 @Composable
 fun VimeusSettingsContent(
     primaryColor: Color,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    embedded: Boolean = false
 ) {
     val context = LocalContext.current
     val store = remember { VimeusConfigStore(context.applicationContext) }
@@ -89,12 +90,7 @@ fun VimeusSettingsContent(
         VimeusCatalogCache.invalidate()
     }
 
-    LazyColumn(
-        modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
-        contentPadding = PaddingValues(bottom = 24.dp)
-    ) {
-        item {
+    val cards: @Composable () -> Unit = {
             SettingsCard(
                 title = "Vimeus · Películas, series y anime",
                 subtitle = "API Key para los listados y View Key para el reproductor embed.",
@@ -279,9 +275,7 @@ fun VimeusSettingsContent(
                     }
                 }
             }
-        }
 
-        item {
             SettingsCard(
                 title = "Reproductor de Vimeus",
                 subtitle = "La barra de Vimeus (idioma, servidores, expandir, PiP) solo existe dentro de su embed web.",
@@ -322,9 +316,7 @@ fun VimeusSettingsContent(
                     )
                 }
             }
-        }
 
-        item {
             SettingsCard(
                 title = "Cómo se usa en la app",
                 subtitle = "Vimeus aparece junto a NSRPlay en Películas y Series.",
@@ -338,6 +330,21 @@ fun VimeusSettingsContent(
                     Text("• Reproducción en el reproductor web con bloqueo de anuncios.", color = Color(0xFFAFC0CE), fontSize = 11.sp)
                 }
             }
+    }
+    if (embedded) {
+        Column(
+            modifier = modifier,
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            cards()
+        }
+    } else {
+        LazyColumn(
+            modifier = modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            contentPadding = PaddingValues(bottom = 24.dp)
+        ) {
+            item { cards() }
         }
     }
 }

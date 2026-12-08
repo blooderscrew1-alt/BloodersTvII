@@ -48,26 +48,32 @@ object UnlimplayResolver {
 
     suspend fun resolve(pageUrl: String): NativeStream? = withContext(Dispatchers.IO) {
         val html = fetchPage(pageUrl) ?: return@withContext null
-        val embeds = extractEmbeds(html) ?: return@withContext null
-        val candidates = mutableListOf<Pair<Int, String>>()
-        val languages = embeds.keys()
-        while (languages.hasNext()) {
-            val language = languages.next()
-            val servers = embeds.optJSONObject(language) ?: continue
-            val serverNames = servers.keys()
-            while (serverNames.hasNext()) {
-                val server = serverNames.next()
-                val url = servers.optString(server).trim()
-                if (!url.startsWith("http")) continue
-                candidates.add(score(language, server, url) to url)
+        val embeds = extractEmbeds(html)
+        if (embeds != null) {
+            val candidates = mutableListOf<Pair<Int, String>>()
+            val languages = embeds.keys()
+            while (languages.hasNext()) {
+                val language = languages.next()
+                val servers = embeds.optJSONObject(language) ?: continue
+                val serverNames = servers.keys()
+                while (serverNames.hasNext()) {
+                    val server = serverNames.next()
+                    val url = servers.optString(server).trim()
+                    if (!url.startsWith("http")) continue
+                    candidates.add(score(language, server, url) to url)
+                }
+            }
+            for ((_, url) in candidates.sortedBy { it.first }.take(6)) {
+                if (probe(url)) {
+                    return@withContext NativeStream(url, REFERER, MOBILE_UA)
+                }
             }
         }
-        if (candidates.isEmpty()) return@withContext null
-
-        for ((_, url) in candidates.sortedBy { it.first }.take(6)) {
-            if (probe(url)) {
-                return@withContext NativeStream(url, REFERER, MOBILE_UA)
-            }
+        // Newer Unlimplay pages sometimes inline the player config instead of
+        // the legacy EMBEDS object. Use the shared extractor so native mode
+        // does not silently fall back to the iframe in that case.
+        NativeHlsResolver.extractBestVariantFromText(html, pageUrl)?.let {
+            return@withContext NativeStream(it, REFERER, MOBILE_UA)
         }
         null
     }

@@ -1,6 +1,7 @@
 package com.example.webplayer
 
 import android.net.Uri
+import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.util.Locale
@@ -155,15 +156,82 @@ object PlayerAdBlocker {
 
     fun createEmptyResponse(): InputStream = ByteArrayInputStream(ByteArray(0))
 
+    /**
+     * Neutral stub served for a blocked request.
+     *
+     * Returning an empty body is itself an adblock fingerprint: bait scripts
+     * never fire `load` and bait images fire `error`. A tiny valid script or a
+     * 1x1 image keeps the page convinced the resource loaded, while no ad code
+     * runs and no ad pixel is painted.
+     */
+    fun createShieldResponse(url: String): WebResourceResponse {
+        val path = try {
+            Uri.parse(url).path?.lowercase(Locale.ROOT).orEmpty()
+        } catch (_: Exception) {
+            ""
+        }
+        val isImage = path.endsWith(".gif") || path.endsWith(".png") ||
+            path.endsWith(".jpg") || path.endsWith(".jpeg") ||
+            path.endsWith(".webp") || path.endsWith(".bmp") ||
+            path.endsWith(".svg")
+        val isScript = path.endsWith(".js") || path.endsWith(".mjs") ||
+            path.contains("adsbygoogle") || path.contains("googlesyndication")
+        val isStyle = path.endsWith(".css")
+
+        return when {
+            isImage -> WebResourceResponse(
+                "image/gif",
+                null,
+                ByteArrayInputStream(TRANSPARENT_GIF)
+            )
+            isScript -> WebResourceResponse(
+                "application/javascript",
+                "UTF-8",
+                ByteArrayInputStream(SCRIPT_STUB.toByteArray(Charsets.UTF_8))
+            )
+            isStyle -> WebResourceResponse(
+                "text/css",
+                "UTF-8",
+                ByteArrayInputStream(ByteArray(0))
+            )
+            else -> WebResourceResponse(
+                "text/html",
+                "UTF-8",
+                ByteArrayInputStream(EMPTY_DOCUMENT.toByteArray(Charsets.UTF_8))
+            )
+        }
+    }
+
+    /** 1x1 transparent GIF: a valid image so bait `load` handlers fire. */
+    private val TRANSPARENT_GIF: ByteArray = byteArrayOf(
+        0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x80.toByte(), 0x00,
+        0x00, 0x00, 0x00, 0x00, 0xFF.toByte(), 0xFF.toByte(), 0xFF.toByte(), 0x21,
+        0xF9.toByte(), 0x04, 0x01, 0x00, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B
+    )
+
+    private const val SCRIPT_STUB =
+        "/* shielded */\n(function(){try{window.adsbygoogle=window.adsbygoogle||" +
+            "{loaded:true,push:function(){return 1;}};window.canRunAds=true;" +
+            "window.adBlockDetected=false;}catch(e){}})();"
+
+    private const val EMPTY_DOCUMENT =
+        "<!DOCTYPE html><html><head><meta charset=\"utf-8\"></head><body></body></html>"
+
+    /**
+     * Cosmetic filter. Only well-known ad containers are hidden.
+     *
+     * Generic `[class*="ad-"]` / `.adsbygoogle` selectors were removed on
+     * purpose: anti-adblock scripts create bait elements with those names and
+     * treat a zero-sized node as proof that a blocker is installed.
+     */
     val AD_HIDING_CSS: String = """
-        [id*="ad-"], [id*="ad_"], [id*="ads-"], [id*="ads_"],
-        [class*="ad-"], [class*="ad_"], [class*="ads-"], [class*="ads_"],
         .ytp-ad-module, .ytp-ad-overlay-container, .ytp-ad-player-overlay,
-        .video-ads, .ad-container, .ad-wrapper, .ad-unit, .adsbygoogle,
+        .video-ads, .ad-showing .ad-container, .ad-overlay, .vast-overlay,
+        #vast-overlay, .videoAdUi, .videoAdUiSkipButton, .ytp-ad-skip-button,
         iframe[src*="doubleclick"], iframe[src*="googleadservices"], iframe[src*="ads"],
         .taboola, .outbrain, .sponsor-box, .promoted-content,
-        #cookie-notice, #cookie-banner, .cookie-consent-banner,
-        .videoAdUi, .videoAdUiSkipButton {
+        #cookie-notice, #cookie-banner, .cookie-consent-banner {
             display: none !important;
             visibility: hidden !important;
             height: 0 !important;
@@ -176,17 +244,9 @@ object PlayerAdBlocker {
 
     val PAGE_SCRIPT: String = """
         (function() {
-            try {
-                if (!window.__bloodersPopupGuard) {
-                    window.__bloodersPopupGuard = true;
-                    window.open = function() { return null; };
-                    window.alert = function() {};
-                    document.addEventListener('click', function(e) {
-                        var a = e.target && e.target.closest ? e.target.closest('a') : null;
-                        if (a && a.target === '_blank') { a.target = '_self'; }
-                    }, true);
-                }
-            } catch(e) {}
+            // No window.open / window.alert overrides: detecting a patched
+            // function is the cheapest anti-adblock check. Popups are stopped
+            // by the WebView itself and JS dialogs are answered natively.
 
             try {
                 if (!document.getElementById('blooders-adblock-style')) {

@@ -1,5 +1,6 @@
 package com.example
 
+import android.content.Intent
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -15,9 +16,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -27,6 +30,11 @@ import com.example.data.model.PlaylistItem
 import com.example.data.model.ItemType
 import com.example.data.player.SmartPlayerManager
 import com.example.data.repository.IptvRepository
+import com.example.data.tv.TvLauncherContent
+import com.example.data.tv.TvLauncherSync
+import com.example.data.tv.TvLauncherSyncOptions
+import com.example.data.tv.TvWebHistory
+import com.example.data.tv.TvWebLauncher
 import com.example.ui.components.AppTab
 import com.example.ui.components.TopHeaderBar
 import com.example.ui.screens.AdultScreen
@@ -40,12 +48,19 @@ import com.example.ui.screens.TelevisionScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.webplayer.PlayerWebActivity
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
     private lateinit var repository: IptvRepository
     private lateinit var playerManager: SmartPlayerManager
+    private val deepLinkId = MutableStateFlow<String?>(null)
+    // Each launcher card tap bumps this counter. Without it, tapping a second
+    // card while the app was already open was ignored as "already consumed".
+    private val deepLinkNonce = MutableStateFlow(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,20 +69,70 @@ class MainActivity : ComponentActivity() {
 
         repository = IptvRepository(applicationContext)
         playerManager = SmartPlayerManager(applicationContext)
+        deepLinkId.value = TvLauncherContent.itemIdFromDeepLink(intent?.data?.toString())
+        deepLinkNonce.value += 1
 
         setContent {
             val themeAccent by repository.themeAccent.collectAsState()
             val primaryColor = Color(themeAccent.primaryHex)
-            val allItems by repository.items.collectAsState()
             val contentLoaded by repository.isContentLoaded.collectAsState()
+            val launcherHistory by repository.history.collectAsState()
+            val launcherItems by repository.visibleItems.collectAsState()
+            val launcherFavorites by repository.favorites.collectAsState()
+            val vimeusHistory by repository.vimeusHistory.collectAsState()
+            val unlimplayHistory by repository.unlimplayHistory.collectAsState()
+            val webHistory = remember(vimeusHistory, unlimplayHistory) {
+                TvWebHistory.entries(vimeusHistory, unlimplayHistory)
+            }
+            val launcherSyncEnabled by repository.tvLauncherSyncEnabled.collectAsState()
+            val launcherLiveRowEnabled by repository.tvLauncherLiveRowEnabled.collectAsState()
+            val launcherFavoritesRowEnabled by repository.tvLauncherFavoritesRowEnabled.collectAsState()
+            val pendingDeepLink by deepLinkId.collectAsState()
+            val pendingDeepLinkNonce by deepLinkNonce.collectAsState()
 
-            LaunchedEffect(contentLoaded, allItems) {
-                if (contentLoaded && allItems.isNotEmpty()) {
-                    // Warm the Series grouping once, after the first frame, so
-                    // opening the Series tab does not pay the grouping cost.
-                    withContext(Dispatchers.Default) {
-                        IptvSeriesGrouping.groupCached(allItems)
+            // Observe the list without collecting it into Compose state: a
+            // favourite toggle used to recompose the whole app root just to
+            // warm a cache.
+            LaunchedEffect(contentLoaded) {
+                if (!contentLoaded) return@LaunchedEffect
+                snapshotFlow { repository.visibleItems.value }
+                    .distinctUntilChanged()
+                    .collect { items ->
+                        if (items.isNotEmpty()) {
+                            withContext(Dispatchers.Default) {
+                                IptvSeriesGrouping.groupCached(items)
+                            }
+                        }
                     }
+            }
+
+            // Keep the Android TV launcher rows fresh. The delay debounces the
+            // bursts of history writes produced while seeking in the player.
+            LaunchedEffect(
+                contentLoaded,
+                launcherSyncEnabled,
+                launcherLiveRowEnabled,
+                launcherFavoritesRowEnabled,
+                launcherHistory,
+                launcherItems,
+                launcherFavorites,
+                webHistory
+            ) {
+                if (!contentLoaded) return@LaunchedEffect
+                delay(700)
+                withContext(Dispatchers.IO) {
+                    TvLauncherSync.sync(
+                        context = applicationContext,
+                        history = launcherHistory,
+                        items = launcherItems,
+                        favorites = launcherFavorites,
+                        options = TvLauncherSyncOptions(
+                            enabled = launcherSyncEnabled,
+                            liveRowEnabled = launcherLiveRowEnabled,
+                            favoritesRowEnabled = launcherFavoritesRowEnabled
+                        ),
+                        webHistory = webHistory
+                    )
                 }
             }
 
@@ -75,16 +140,29 @@ class MainActivity : ComponentActivity() {
                 MainApp(
                     repository = repository,
                     playerManager = playerManager,
-                    primaryColor = primaryColor
+                    primaryColor = primaryColor,
+                    deepLinkId = pendingDeepLink,
+                    deepLinkNonce = pendingDeepLinkNonce,
+                    onDeepLinkHandled = { deepLinkId.value = null }
                 )
             }
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        deepLinkId.value = TvLauncherContent.itemIdFromDeepLink(intent.data?.toString())
+        deepLinkNonce.value += 1
+    }
+
     override fun onStop() {
         super.onStop()
         if (::playerManager.isInitialized) {
-            playerManager.stop()
+            // Keep the current media item prepared. stop() puts ExoPlayer in
+            // STATE_IDLE, so returning to the app and pressing Play showed
+            // "Source error" until the user left and reopened the content.
+            playerManager.pause()
         }
     }
 
@@ -100,51 +178,135 @@ class MainActivity : ComponentActivity() {
 fun MainApp(
     repository: IptvRepository,
     playerManager: SmartPlayerManager,
-    primaryColor: Color
+    primaryColor: Color,
+    deepLinkId: String? = null,
+    deepLinkNonce: Int = 0,
+    onDeepLinkHandled: () -> Unit = {}
 ) {
     var currentTab by remember { mutableStateOf(AppTab.PELICULAS) }
     var isSearchOpen by remember { mutableStateOf(false) }
     var fullscreenItem by remember { mutableStateOf<PlaylistItem?>(null) }
     var fullscreenQueue by remember { mutableStateOf<List<IptvEpisode>>(emptyList()) }
+    var consumedDeepLinkNonce by remember { mutableIntStateOf(-1) }
     val context = LocalContext.current
 
     // VOD playback resumes where the watch history left it. Live channels start
     // at the live edge.
     fun startPlayback(item: PlaylistItem, episodeQueue: List<IptvEpisode> = emptyList()) {
+        // Continue Watching rebuilds a small stub from history. Resolve the
+        // real entry so embeds, categories and source ids survive a restart.
+        val resolved = repository.items.value.firstOrNull { it.id == item.id } ?: item
+        val allItems = repository.visibleItems.value
+        val resolvedQueue = if (episodeQueue.isNotEmpty()) {
+            episodeQueue
+        } else {
+            IptvSeriesGrouping.episodesFor(allItems, resolved)
+        }
+        val isSeriesPlayback = resolvedQueue.isNotEmpty() || resolved.type == ItemType.SERIES
+
         // HTML iframe entries cannot be decoded by ExoPlayer; open the WebView
         // player instead.
-        val embedUrl = item.embedPlaybackUrl
+        val embedUrl = resolved.embedPlaybackUrl
         if (embedUrl != null) {
             playerManager.stop()
             // Only embeds can be chained inside the WebView engine; a native
             // neighbour would need ExoPlayer, which is not running here.
-            val embedQueue = if (episodeQueue.isNotEmpty()) {
-                episodeQueue.map { it.item }
+            val embedEpisodes = if (resolvedQueue.isNotEmpty()) {
+                resolvedQueue.filter { it.item.embedPlaybackUrl != null }
+            } else {
+                emptyList()
+            }
+            val embedItems = if (embedEpisodes.isNotEmpty()) {
+                embedEpisodes.map { it.item }
             } else {
                 // Channels, movies or sources: walk the same category so the
                 // remote's next/previous still changes content.
-                val pool = repository.items.value.filter { it.type == item.type }
-                pool.filter { it.category == item.category }.ifEmpty { pool }
+                val pool = allItems.filter { it.type == resolved.type }
+                pool.filter { it.category == resolved.category }.ifEmpty { pool }
             }.filter { it.embedPlaybackUrl != null }
-            val index = embedQueue.indexOfFirst { it.id == item.id }
+            val queueUrls = embedItems.map { it.embedPlaybackUrl.orEmpty() }
+            val queueTitles = if (embedEpisodes.isNotEmpty()) {
+                embedEpisodes.map { "T${it.season}E${it.episode} ${it.title}" }
+            } else {
+                embedItems.map { it.name }
+            }
+            val index = embedItems.indexOfFirst { it.id == resolved.id }
             PlayerWebActivity.openEmbed(
                 context = context,
                 url = embedUrl,
-                title = item.name,
-                queueUrls = embedQueue.map { it.embedPlaybackUrl ?: "" },
-                queueTitles = embedQueue.map { it.name },
-                queueIndex = index
+                title = resolved.name,
+                queueUrls = queueUrls,
+                queueTitles = queueTitles,
+                queueIndex = index,
+                isSeries = isSeriesPlayback
             )
             return
         }
-        val resumePosition = if (item.type != ItemType.LIVE) {
-            repository.history.value.firstOrNull { it.itemId == item.id }?.positionMs ?: 0L
+        val resumePosition = if (!resolved.isLiveContent) {
+            repository.history.value.firstOrNull { it.itemId == resolved.id }?.positionMs ?: 0L
         } else {
             0L
         }
-        playerManager.playStream(item.streamUrl, resumePosition)
-        fullscreenQueue = episodeQueue
-        fullscreenItem = item
+        playerManager.playStream(
+            url = resolved.streamUrl,
+            startPositionMs = resumePosition,
+            isLive = resolved.isLiveContent,
+            title = resolved.name
+        )
+        fullscreenQueue = resolvedQueue
+        fullscreenItem = resolved
+    }
+
+    // A launcher card launches this activity with an explicit component and a
+    // `blooderstv://play?id=` URI. Content is loaded asynchronously, so wait
+    // for the repository AND the item list before resolving the id: the old
+    // effect consumed the id while items were still empty, so the app opened
+    // but the title never started.
+    fun openWebDeepLink(rawId: String): Boolean {
+        val intent = TvWebLauncher.buildIntent(
+            context = context,
+            rawId = rawId,
+            vimeusHistory = repository.vimeusHistory.value,
+            unlimplayHistory = repository.unlimplayHistory.value
+        ) ?: return false
+        context.startActivity(intent)
+        return true
+    }
+
+    LaunchedEffect(
+        deepLinkId,
+        deepLinkNonce,
+        repository.isContentLoaded.value,
+        repository.items.value.size,
+        repository.vimeusHistory.value.size,
+        repository.unlimplayHistory.value.size
+    ) {
+        val id = deepLinkId ?: return@LaunchedEffect
+        if (consumedDeepLinkNonce == deepLinkNonce) return@LaunchedEffect
+        if (!repository.isContentLoaded.value) return@LaunchedEffect
+
+        if (id.startsWith(TvWebHistory.ID_PREFIX)) {
+            if (openWebDeepLink(id)) {
+                consumedDeepLinkNonce = deepLinkNonce
+                onDeepLinkHandled()
+            } else {
+                // The provider history no longer contains this title.
+                consumedDeepLinkNonce = deepLinkNonce
+                onDeepLinkHandled()
+            }
+            return@LaunchedEffect
+        }
+
+        val item = repository.items.value.firstOrNull { it.id == id }
+        if (item != null) {
+            consumedDeepLinkNonce = deepLinkNonce
+            startPlayback(item)
+            onDeepLinkHandled()
+        } else if (repository.items.value.isNotEmpty()) {
+            // Catalogue loaded and the id no longer exists (old launcher card).
+            consumedDeepLinkNonce = deepLinkNonce
+            onDeepLinkHandled()
+        }
     }
 
     if (fullscreenItem != null) {

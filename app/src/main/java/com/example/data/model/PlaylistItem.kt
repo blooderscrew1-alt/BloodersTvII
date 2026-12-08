@@ -27,12 +27,48 @@ data class PlaylistItem(
     val isHidden: Boolean = false,
     val originalCategory: String? = null,
     /**
+     * Type the entry had before the editor moved it to the adult section
+     * (`ItemType.ADULT` overwrites `type`). It keeps live channels and
+     * movies/series apart inside the adult tab.
+     */
+    val originalType: ItemType? = null,
+    /**
      * True when the playlist entry was an HTML `<iframe src="...">` embed
      * instead of a direct stream. These must be opened by [PlayerWebActivity]
      * in iframe mode, never by ExoPlayer.
      */
     val isEmbed: Boolean = false
 ) {
+    /**
+     * Content kind of an adult entry. Older versions did not persist
+     * [originalType], so their live channels and VOD titles are told apart
+     * from the stream shape instead:
+     *  - a known duration or a movie path/extension is on-demand video;
+     *  - series names/categories stay series;
+     *  - anything else (live paths, `.ts`, embeds) is a live transmission.
+     */
+    val contentKind: ItemType
+        get() {
+            if (originalType != null) return originalType
+            if (type != ItemType.ADULT) return type
+            val url = streamUrl.lowercase()
+            val nameAndCategory = "${name.lowercase()} ${category.lowercase()}"
+            return when {
+                durationMs > 0L -> ItemType.MOVIE
+                url.contains("/movie/") || url.contains("/vod/") ||
+                    url.endsWith(".mp4") || url.endsWith(".mkv") ||
+                    url.endsWith(".avi") || url.endsWith(".webm") -> ItemType.MOVIE
+                nameAndCategory.contains("serie") ||
+                    nameAndCategory.contains("temporada") ||
+                    SERIES_EPISODE_REGEX.containsMatchIn(name) -> ItemType.SERIES
+                else -> ItemType.LIVE
+            }
+        }
+
+    /** True for live transmissions, including adult channels locked as ADULT. */
+    val isLiveContent: Boolean
+        get() = contentKind == ItemType.LIVE
+
     /**
      * URL that has to be opened in the web player, or null for native streams.
      * Old playlists persisted the raw `<iframe ...>` tag as streamUrl, so the
@@ -55,6 +91,10 @@ data class PlaylistItem(
             """\bsrc\s*=\s*["']([^"']+)["']""",
             RegexOption.IGNORE_CASE
         )
+        val SERIES_EPISODE_REGEX = Regex(
+            """(?:\bs\d{1,2}\s*[-_. ]?\s*e\d{1,3}\b|\b\d{1,2}x\d{1,3}\b|\b(?:temporada|cap[ií]tulo|episodio)\s*\d+)""",
+            RegexOption.IGNORE_CASE
+        )
     }
 }
 
@@ -75,7 +115,9 @@ data class PlaylistSource(
     val password: String = "",
     val selectedCategories: Set<String> = emptySet(),
     val totalChannels: Int = 0,
-    val addedAt: Long = System.currentTimeMillis()
+    val addedAt: Long = System.currentTimeMillis(),
+    /** Hidden lists stay saved but are excluded from every content screen. */
+    val isHidden: Boolean = false
 )
 
 data class CategoryInfo(
@@ -95,7 +137,9 @@ data class WatchHistoryItem(
     val type: ItemType = ItemType.MOVIE,
     val positionMs: Long = 0L,
     val durationMs: Long = 0L,
-    val lastWatchedTimestamp: Long = System.currentTimeMillis()
+    val lastWatchedTimestamp: Long = System.currentTimeMillis(),
+    /** Needed so a cold-start resume still opens the WebView, not ExoPlayer. */
+    val isEmbed: Boolean = false
 ) {
     val progressPercent: Float
         get() = if (durationMs > 0) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f

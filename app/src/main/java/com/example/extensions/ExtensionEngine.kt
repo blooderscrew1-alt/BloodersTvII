@@ -1,6 +1,7 @@
 package com.example.extensions
 
 import android.content.Context
+import com.example.webplayer.AdBlockStealth
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -60,6 +61,20 @@ object ExtensionEngine {
     """.trimIndent()
 
     val BUILT_IN_EXTENSIONS = listOf(
+        // Must run before the cosmetic shields: it disguises the patches they
+        // install so anti-adblock detectors no longer recognise them.
+        WebExtension(
+            id = "ext_adblock_stealth",
+            name = "AdBlock Invisible",
+            description = "Mantiene el bloqueo de anuncios activo sin que los reproductores lo detecten.",
+            author = "BloodersTv",
+            version = "1.0.0",
+            iconEmoji = "🥷",
+            isEnabled = true,
+            matchPatterns = listOf("<all_urls>"),
+            isBuiltIn = true,
+            scriptContent = AdBlockStealth.SCRIPT
+        ),
         WebExtension(
             id = "ext_ublock_video",
             name = "uBlock Video Shield",
@@ -72,9 +87,15 @@ object ExtensionEngine {
             isBuiltIn = true,
             scriptContent = """
                 (function() {
-                    var css = '[class*="ad-"], [id*="ad-"], [class*="ads-"], [id*="ads-"], ' +
-                        '.ytp-ad-module, .video-ads, .ad-overlay, .ad-container, ' +
-                        'iframe[src*="doubleclick"], iframe[src*="googleadservices"] ' +
+                    // Only well-known ad containers are hidden. Generic
+                    // "ad*" selectors were removed on purpose: anti-adblock
+                    // scripts use bait nodes with those names and treat a
+                    // hidden node as proof of an ad blocker.
+                    var css = '.ytp-ad-module, .ytp-ad-overlay-container, .ytp-ad-player-overlay, ' +
+                        '.video-ads, .ad-showing .ad-container, .ad-overlay, .vast-overlay, ' +
+                        '#vast-overlay, .videoAdUi, .videoAdUiSkipButton, ' +
+                        'iframe[src*="doubleclick"], iframe[src*="googleadservices"], ' +
+                        'iframe[src*="adsterra"] ' +
                         '{ display: none !important; visibility: hidden !important; height: 0 !important; width: 0 !important; }';
                     if (window.GM_addStyle) { window.GM_addStyle(css); }
                 })();
@@ -92,7 +113,12 @@ object ExtensionEngine {
             isBuiltIn = true,
             scriptContent = """
                 (function() {
-                    try { window.open = function() { return null; }; } catch(e) {}
+                    // window.open/alert are NOT replaced here. Providers probe
+                    // those functions with toString() and refuse playback when
+                    // they are no longer native. Popups are already stopped at
+                    // the WebView level (setSupportMultipleWindows(false) and
+                    // onCreateWindow returning false), so the patch is not
+                    // needed. JS dialogs are auto-answered by the Activity.
                     try {
                         document.querySelectorAll('meta[http-equiv="refresh"]').forEach(function(m) { m.remove(); });
                     } catch(e) {}

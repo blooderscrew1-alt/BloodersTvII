@@ -35,6 +35,8 @@ import androidx.compose.material.icons.filled.FilterAlt
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PlaylistPlay
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -402,7 +404,7 @@ fun PlaylistsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(playlists) { playlist ->
+                items(playlists, key = { it.id }) { playlist ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -446,8 +448,11 @@ fun PlaylistsScreen(
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = "${playlist.totalChannels} canales sincronizados • ${playlist.type.name}",
-                                    color = Color(0xFF8F9DAA),
+                                    text = buildString {
+                                        append("${playlist.totalChannels} canales sincronizados • ${playlist.type.name}")
+                                        if (playlist.isHidden) append(" • OCULTA")
+                                    },
+                                    color = if (playlist.isHidden) Color(0xFFFFB300) else Color(0xFF8F9DAA),
                                     fontSize = 11.sp
                                 )
                             }
@@ -476,6 +481,25 @@ fun PlaylistsScreen(
                                     imageVector = Icons.Default.ContentCopy,
                                     contentDescription = "Copiar enlace",
                                     tint = Color(0xFF8F9DAA)
+                                )
+                            }
+                            IconButton(
+                                onClick = {
+                                    val nextHidden = !playlist.isHidden
+                                    repository.setPlaylistHidden(playlist.id, nextHidden)
+                                    Toast.makeText(
+                                        context,
+                                        if (nextHidden) "Lista oculta: ${playlist.name}"
+                                        else "Lista visible: ${playlist.name}",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = if (playlist.isHidden) Icons.Default.Visibility
+                                    else Icons.Default.VisibilityOff,
+                                    contentDescription = if (playlist.isHidden) "Mostrar lista" else "Ocultar lista",
+                                    tint = if (playlist.isHidden) Color(0xFFFFB300) else Color(0xFF8F9DAA)
                                 )
                             }
                             IconButton(

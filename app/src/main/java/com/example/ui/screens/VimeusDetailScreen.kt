@@ -59,6 +59,7 @@ import com.example.data.vimeus.VimeusMedia
 import com.example.data.vimeus.VimeusRepository
 import com.example.data.vimeus.VimeusType
 import com.example.data.webepisodes.WebEpisodeWatchStore
+import com.example.ui.components.rememberSizedImageRequest
 import com.example.webplayer.PlayerWebActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -143,6 +144,10 @@ fun VimeusDetailScreen(
             putExtra(PlayerWebActivity.EXTRA_URL, repository.embedUrl(media, season, episode))
             putExtra(PlayerWebActivity.EXTRA_TITLE, label)
             putExtra(PlayerWebActivity.EXTRA_REFERER, "https://vimeus.net/")
+            putExtra(
+                PlayerWebActivity.EXTRA_IS_SERIES,
+                media.type != VimeusType.MOVIE
+            )
             putExtra(PlayerWebActivity.EXTRA_USE_IFRAME, true)
             // Vimeus uses the same embed player stack as FacilitoPlay: it
             // probes window.open and the cosmetic blockers, and shows
@@ -219,9 +224,10 @@ fun VimeusDetailScreen(
                             .clip(RoundedCornerShape(9.dp))
                             .background(Color(0xFF172431))
                     ) {
-                        if (!media.posterUrl.isNullOrBlank()) {
+                        val posterRequest = rememberSizedImageRequest(media.posterUrl, 115.dp, 165.dp)
+                        if (posterRequest != null) {
                             AsyncImage(
-                                model = media.posterUrl,
+                                model = posterRequest,
                                 contentDescription = media.title,
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
@@ -322,7 +328,7 @@ fun VimeusDetailScreen(
             if (seasons.size > 1) {
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(seasons) { season ->
+                        items(seasons, key = { it }) { season ->
                             val selected = season == selectedSeason
                             val seasonInteraction = remember(season) { MutableInteractionSource() }
                             val seasonFocused by seasonInteraction.collectIsFocusedAsState()

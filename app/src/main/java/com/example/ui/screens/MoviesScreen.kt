@@ -59,6 +59,7 @@ import com.example.data.unlimplay.UnlimplayType
 import com.example.ui.components.ContinueWatchingGrid
 import com.example.data.tmdbembed.TmdbEmbedSource
 import com.example.data.unlimplay.UnlimplayCatalogCache
+import com.example.ui.components.IptvBadgeColor
 import com.example.ui.components.MovieMasterBadgeColor
 import com.example.ui.components.NsrPlayRow
 import com.example.ui.components.TmdbEmbedRow
@@ -66,6 +67,8 @@ import com.example.ui.components.UnlimplayRow
 import com.example.ui.components.VimeusRow
 import com.example.ui.components.NumberedPosterCard
 import com.example.ui.components.StandardPosterCard
+import com.example.ui.components.contentTypeBadge
+import com.example.ui.components.contentTypeBadgeColor
 
 @Composable
 fun MoviesScreen(
@@ -75,7 +78,7 @@ fun MoviesScreen(
     primaryColor: Color = Color(0xFFCCFF00),
     modifier: Modifier = Modifier
 ) {
-    val allItems by repository.items.collectAsState()
+    val allItems by repository.visibleItems.collectAsState()
     val history by repository.history.collectAsState()
     val isContentLoaded by repository.isContentLoaded.collectAsState()
     val nsrHistory by repository.nsrHistory.collectAsState()
@@ -255,7 +258,7 @@ fun MoviesScreen(
     val moviesByCategory = remember(movies) {
         movies.groupBy { it.category }
     }
-    val categories = moviesByCategory.keys.toList()
+    val categories = remember(moviesByCategory) { moviesByCategory.keys.toList() }
 
     LazyColumn(
         modifier = modifier
@@ -265,7 +268,9 @@ fun MoviesScreen(
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // Dynamic "Continuar viendo" grid replaces the old hero banner.
-        if (movieHistory.isNotEmpty() || nsrMovieHistory.isNotEmpty() || vimeusMovieHistory.isNotEmpty() || unlimplayMovieHistory.isNotEmpty()) {
+        if (isContentLoaded && (movieHistory.isNotEmpty() || nsrMovieHistory.isNotEmpty() ||
+                vimeusMovieHistory.isNotEmpty() || unlimplayMovieHistory.isNotEmpty())
+        ) {
             item {
                 ContinueWatchingGrid(
                     iptvHistory = movieHistory,
@@ -280,7 +285,8 @@ fun MoviesScreen(
                                 name = entry.title,
                                 streamUrl = entry.streamUrl,
                                 logoUrl = entry.posterUrl,
-                                type = entry.type
+                                type = entry.type,
+                                isEmbed = entry.isEmbed
                             )
                         )
                     },
@@ -406,6 +412,10 @@ fun MoviesScreen(
                             item = movie,
                             rank = index + 1,
                             isWatched = watchedIds.contains(movie.id),
+                            badge = "IPTV",
+                            badgeColor = IptvBadgeColor,
+                            typeBadge = contentTypeBadge(movie),
+                            typeBadgeColor = contentTypeBadgeColor(movie),
                             onClick = { onPlayItem(movie) },
                             primaryColor = primaryColor
                         )
@@ -447,6 +457,10 @@ fun MoviesScreen(
                                     title = movie.name,
                                     posterUrl = movie.logoUrl,
                                     subtitle = movie.category,
+                                    badge = "IPTV",
+                                    badgeColor = IptvBadgeColor,
+                                    typeBadge = contentTypeBadge(movie),
+                                    typeBadgeColor = contentTypeBadgeColor(movie),
                                     isWatched = watchedIds.contains(movie.id),
                                     onClick = { onPlayItem(movie) },
                                     primaryColor = primaryColor

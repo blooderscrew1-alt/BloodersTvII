@@ -35,6 +35,7 @@ import com.example.data.nsrplay.NsrCatalogUiState
 import com.example.data.nsrplay.NsrMedia
 import com.example.data.nsrplay.NsrMediaType
 import com.example.data.nsrplay.watchKey
+import com.example.data.model.ItemType
 
 val NsrBadgeColor = Color(0xFF00E5FF)
 
@@ -132,17 +133,22 @@ fun NsrPlayRow(
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(end = 16.dp)
                 ) {
                     items(state.items, key = { it.type.apiValue + ":" + it.slug }) { media ->
+                        val mediaType = if (media.type == NsrMediaType.SERIES) {
+                            ItemType.SERIES
+                        } else {
+                            ItemType.MOVIE
+                        }
                         StandardPosterCard(
                             title = media.title,
                             posterUrl = media.posterOrNull,
                             subtitle = listOfNotNull(
                                 media.year,
                                 media.rating?.let { "★ $it" }
-                            ).joinToString(" · ").ifBlank {
-                                if (media.type == NsrMediaType.SERIES) "Serie" else "Película"
-                            },
+                            ).joinToString(" · ").ifBlank { null },
                             badge = "NSRPLAY",
                             badgeColor = NsrBadgeColor,
+                            typeBadge = contentTypeBadge(mediaType),
+                            typeBadgeColor = contentTypeBadgeColor(mediaType),
                             isWatched = watchedKeys.contains(media.watchKey()),
                             onClick = { onItemClick(media) },
                             primaryColor = primaryColor

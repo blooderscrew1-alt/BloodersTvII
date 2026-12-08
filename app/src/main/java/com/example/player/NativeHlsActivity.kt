@@ -21,12 +21,13 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.common.VideoSize
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.model.VideoFitMode
-import com.example.ui.components.openVideoFullscreen
+import com.example.data.player.ExternalPlayerManager
 import com.example.ui.components.shareVideoLink
 import kotlin.math.abs
 
@@ -42,6 +43,14 @@ class NativeHlsActivity : Activity() {
     private var shareDialog: AlertDialog? = null
     private var videoFitMode = VideoFitMode.AUTO
     private var videoAspectRatio = 0f
+    // Kept so the decoder can be released while in the background and the
+    // stream rebuilt at the same position when the activity returns.
+    private var playbackUrl: String? = null
+    private var playbackReferer: String = "https://vimeos.net/"
+    private var playbackUserAgent: String = ""
+    private var resumePositionMs = 0L
+    private var retryAttempts = 0
+    private var useAlternateHeaders = false
     // Remote-control media buttons arrive through the active media session,
     // not through dispatchKeyEvent, so this keeps the hardware keys working.
     private var mediaSession: android.media.session.MediaSession? = null
@@ -125,6 +134,11 @@ class NativeHlsActivity : Activity() {
             isFocusableInTouchMode = true
             setPadding(18, 18, 18, 18)
             setOnClickListener { showShareDialog(url, title.ifBlank { "Video" }) }
+            setOnFocusChangeListener { view, focused ->
+                view.setBackgroundColor(if (focused) 0x33CCFF00 else Color.TRANSPARENT)
+                view.scaleX = if (focused) 1.12f else 1f
+                view.scaleY = if (focused) 1.12f else 1f
+            }
         }
         root.addView(
             shareButton,
@@ -146,6 +160,11 @@ class NativeHlsActivity : Activity() {
             isFocusableInTouchMode = true
             setPadding(18, 18, 18, 18)
             setOnClickListener { showVideoFitDialog() }
+            setOnFocusChangeListener { view, focused ->
+                view.setBackgroundColor(if (focused) 0x33CCFF00 else Color.TRANSPARENT)
+                view.scaleX = if (focused) 1.12f else 1f
+                view.scaleY = if (focused) 1.12f else 1f
+            }
         }
         root.addView(
             fitButton,
@@ -155,29 +174,116 @@ class NativeHlsActivity : Activity() {
                 Gravity.TOP or Gravity.END
             ).apply { topMargin = 10; rightMargin = 82 }
         )
+
+        val externalButton = ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_menu_view)
+            setColorFilter(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Abrir en otra app"
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setPadding(18, 18, 18, 18)
+            setOnClickListener {
+                player?.pause()
+                ExternalPlayerManager.open(
+                    this@NativeHlsActivity,
+                    url,
+                    title.ifBlank { "Video" },
+                    manual = true
+                )
+            }
+            setOnFocusChangeListener { view, focused ->
+                view.setBackgroundColor(if (focused) 0x33CCFF00 else Color.TRANSPARENT)
+                view.scaleX = if (focused) 1.12f else 1f
+                view.scaleY = if (focused) 1.12f else 1f
+            }
+        }
+        root.addView(
+            externalButton,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply { topMargin = 10; rightMargin = 146 }
+        )
         setContentView(root)
 
-        val exo = ExoPlayer.Builder(this).build()
+        playbackUrl = url
+        playbackReferer = referer
+        playbackUserAgent = userAgent
+        createPlayer()
+    }
+
+    private fun createPlayer(startPositionMs: Long = resumePositionMs) {
+        val url = playbackUrl ?: return
+        resumePositionMs = startPositionMs.coerceAtLeast(0L)
+        // Smaller buffers than the default keep memory and startup cost low on
+        // inexpensive boxes while still surviving short network hiccups.
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(8_000, 20_000, 400, 800)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        val exo = ExoPlayer.Builder(this)
+            .setLoadControl(loadControl)
+            .build()
         player = exo
-        playerView.player = exo
+        playerView?.player = exo
         applyVideoFit()
+
+        val host = runCatching { android.net.Uri.parse(url).host }.getOrNull()
+        val effectiveUserAgent = if (useAlternateHeaders) {
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+        } else {
+            playbackUserAgent
+        }
+        val effectiveReferer = if (useAlternateHeaders && !host.isNullOrBlank()) {
+            "https://$host/"
+        } else {
+            playbackReferer
+        }
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(userAgent)
+            .setUserAgent(effectiveUserAgent)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(if (useAlternateHeaders) 15_000 else 10_000)
+            .setReadTimeoutMs(if (useAlternateHeaders) 20_000 else 15_000)
             .setDefaultRequestProperties(
                 mapOf(
-                    "Referer" to referer,
-                    "Origin" to referer.trimEnd('/')
+                    "Referer" to effectiveReferer,
+                    "Origin" to effectiveReferer.trimEnd('/'),
+                    "Accept" to "*/*"
                 )
             )
         val source = HlsMediaSource.Factory(http)
+            .setAllowChunklessPreparation(true)
             .createMediaSource(MediaItem.fromUri(url))
-        exo.setMediaSource(source)
+        exo.setMediaSource(source, resumePositionMs)
         exo.addListener(object : androidx.media3.common.Player.Listener {
-            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
-                android.util.Log.e("NativeHls", "error", error)
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == androidx.media3.common.Player.STATE_READY) {
+                    retryAttempts = 0
+                    useAlternateHeaders = false
+                }
             }
-            override fun onPlaybackStateChanged(state: Int) {
-                android.util.Log.d("NativeHls", "state=" + state)
+
+            override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                if (player !== exo) return
+                android.util.Log.e("NativeHls", "error", error)
+                if (retryAttempts >= 2) {
+                    Toast.makeText(
+                        this@NativeHlsActivity,
+                        "Error de fuente. Usa «Otra app» si continúa.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return
+                }
+                retryAttempts++
+                useAlternateHeaders = !useAlternateHeaders
+                val position = exo.currentPosition
+                playerView?.player = null
+                exo.release()
+                player = null
+                createPlayer(position)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -267,9 +373,10 @@ class NativeHlsActivity : Activity() {
         }
         if (event.action == KeyEvent.ACTION_DOWN && player != null) {
             // Remote multimedia keys control ExoPlayer directly. DPAD left/
-            // right seek only while the controller is hidden so the visible
-            // button row keeps its normal D-pad navigation.
+            // right seek only while no control owns the focus, so a focused
+            // share/fit/controller button keeps its normal D-pad behaviour.
             val controllerVisible = isControllerVisible()
+            val controlFocused = currentFocus != null && currentFocus !== playerView
             val firstPress = event.repeatCount == 0
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MENU,
@@ -301,13 +408,13 @@ class NativeHlsActivity : Activity() {
                     return true
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (!controllerVisible) {
+                    if (!controllerVisible && !controlFocused) {
                         seekBy(-10_000L)
                         return true
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (!controllerVisible) {
+                    if (!controllerVisible && !controlFocused) {
                         seekBy(10_000L)
                         return true
                     }
@@ -315,7 +422,7 @@ class NativeHlsActivity : Activity() {
                 KeyEvent.KEYCODE_DPAD_CENTER,
                 KeyEvent.KEYCODE_ENTER,
                 KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                    if (!controllerVisible) {
+                    if (!controllerVisible && !controlFocused) {
                         if (firstPress) togglePlayPause()
                         return true
                     }
@@ -352,7 +459,8 @@ class NativeHlsActivity : Activity() {
             .setMessage("Comparte el enlace o ábrelo en otra app a pantalla completa.")
             .setPositiveButton("Compartir") { _, _ -> shareVideoLink(this, url, title) }
             .setNegativeButton("Abrir en pantalla completa") { _, _ ->
-                openVideoFullscreen(this, url)
+                player?.pause()
+                ExternalPlayerManager.open(this, url, title, manual = true)
             }
             .setNeutralButton("Cancelar", null)
             .setOnDismissListener { shareDialog = null }
@@ -362,12 +470,18 @@ class NativeHlsActivity : Activity() {
     override fun onStart() {
         super.onStart()
         mediaSession?.isActive = true
+        if (player == null && playbackUrl != null) createPlayer()
     }
 
     override fun onStop() {
-        super.onStop()
+        // Release the decoder and its buffers while backgrounded: on a low-RAM
+        // device this avoids keeping a full video pipeline alive for minutes.
+        resumePositionMs = player?.currentPosition ?: resumePositionMs
+        playerView?.player = null
+        player?.release()
+        player = null
         mediaSession?.isActive = false
-        player?.pause()
+        super.onStop()
     }
 
     override fun onDestroy() {

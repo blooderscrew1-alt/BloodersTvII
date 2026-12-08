@@ -274,9 +274,9 @@ class NsrPlayRepository(context: Context) {
 
         add(query)
         // Drop a trailing year: "chappie 2015" -> "chappie".
-        add(query.replace(Regex("\\b(19|20)\\d{2}\\b"), " "))
+        add(query.replace(YEAR_SUFFIX, " "))
         // English/Spanish articles often omitted from provider slugs.
-        add(query.replace(Regex("(?i)^(the|el|la|los|las)\\s+"), " "))
+        add(query.replace(LEADING_ARTICLE, " "))
         // A common separator variant: "spider man" -> "spider-man".
         add(query.replace(" ", "-"))
 
@@ -285,10 +285,10 @@ class NsrPlayRepository(context: Context) {
 
     private fun normalizeSlug(value: String): String {
         val withoutAccents = Normalizer.normalize(value, Normalizer.Form.NFD)
-            .replace(Regex("\\p{M}+"), "")
+            .replace(COMBINING_MARKS, "")
         return withoutAccents
             .lowercase(Locale.ROOT)
-            .replace(Regex("[^a-z0-9]+"), "-")
+            .replace(NON_SLUG, "-")
             .trim('-')
     }
 
@@ -478,7 +478,7 @@ class NsrPlayRepository(context: Context) {
                                 number = ep.optInt("number", e + 1),
                                 title = fixMojibake(ep.optString("title"))
                                     .replace('\n', ' ')
-                                    .replace(Regex("\\s+"), " ")
+                                    .replace(WHITESPACE, " ")
                                     .trim()
                                     .ifBlank { "Episodio ${e + 1}" },
                                 season = ep.optInt("season", number)
@@ -542,6 +542,13 @@ class NsrPlayRepository(context: Context) {
                 mutableMapOf<String, Pair<Long, List<NsrMedia>>>()
             )
 
+        // Compiled once: these run for every title of every search result.
+        private val YEAR_SUFFIX = Regex("\\b(19|20)\\d{2}\\b")
+        private val LEADING_ARTICLE = Regex("(?i)^(the|el|la|los|las)\\s+")
+        private val COMBINING_MARKS = Regex("\\p{M}+")
+        private val NON_SLUG = Regex("[^a-z0-9]+")
+        private val WHITESPACE = Regex("\\s+")
+
         private val TITLE_PREFIX = Regex("(?i)^\\s*ver\\s+")
         private val TITLE_SUFFIXES = listOf(
             Regex("(?i)\\s+online\\s+gratis\\s+hd\\s*$"),
@@ -552,7 +559,7 @@ class NsrPlayRepository(context: Context) {
         )
 
         fun cleanTitle(raw: String): String {
-            var title = raw.replace(Regex("\\s+"), " ").trim()
+            var title = raw.replace(WHITESPACE, " ").trim()
             title = title.replace(TITLE_PREFIX, "")
             TITLE_SUFFIXES.forEach { title = title.replace(it, "") }
             return title.trim().ifBlank { raw.trim() }

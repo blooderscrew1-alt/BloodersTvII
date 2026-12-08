@@ -59,6 +59,7 @@ object SettingsBackupManager {
                         put("url", playlist.url)
                         put("username", playlist.username)
                         put("password", playlist.password)
+                        put("hidden", playlist.isHidden)
                         put("selectedCategories", JSONArray(playlist.selectedCategories.toList()))
                         put(
                             "categoryEdits",
@@ -248,7 +249,8 @@ object SettingsBackupManager {
                                             type = SourceType.M3U_URL,
                                             url = url,
                                             selectedCategories = allowed,
-                                            totalChannels = items.size
+                                            totalChannels = items.size,
+                                            isHidden = obj.optBoolean("hidden", false)
                                         ),
                                         items
                                     )
@@ -302,7 +304,8 @@ object SettingsBackupManager {
                                         username = username,
                                         password = password,
                                         selectedCategories = selected,
-                                        totalChannels = items.size
+                                        totalChannels = items.size,
+                                        isHidden = obj.optBoolean("hidden", false)
                                     ),
                                     items
                                 )

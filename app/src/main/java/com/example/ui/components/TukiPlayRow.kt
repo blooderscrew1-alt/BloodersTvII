@@ -142,9 +142,11 @@ fun TmdbEmbedRow(
                             subtitle = listOfNotNull(
                                 media.year,
                                 media.rating?.let { "★ %.1f".format(it) }
-                            ).joinToString(" · ").ifBlank { serviceName },
-                            badge = badgeText,
+                            ).joinToString(" · ").ifBlank { null },
+                            badge = badgeText.uppercase(),
                             badgeColor = badgeColor,
+                            typeBadge = contentTypeBadge(media.type.section),
+                            typeBadgeColor = contentTypeBadgeColor(media.type.section),
                             isWatched = watchedKeys.contains(media.watchKey()),
                             onClick = { onItemClick(media) },
                             primaryColor = primaryColor
