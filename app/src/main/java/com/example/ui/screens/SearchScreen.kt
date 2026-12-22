@@ -88,6 +88,8 @@ import com.example.data.nsrplay.NsrMediaType
 import com.example.data.nsrplay.NsrPlayException
 import com.example.data.nsrplay.NsrPlayRepository
 import com.example.data.nsrplay.watchKey
+import com.example.data.novatv.Novatv
+import com.example.data.novatv.NovatvCard
 import com.example.data.repository.IptvRepository
 import com.example.data.tmdbembed.TmdbEmbedSource
 import com.example.data.unlimplay.UnlimplayMedia
@@ -98,14 +100,17 @@ import com.example.data.vimeus.VimeusRepository
 import com.example.data.vimeus.VimeusType
 import com.example.ui.components.IptvBadgeColor
 import com.example.ui.components.MovieMasterBadgeColor
+import com.example.ui.components.NovatvBadgeColor
 import com.example.ui.components.NsrBadgeColor
 import com.example.ui.components.SearchPosterCarousel
 import com.example.ui.components.SearchPosterItem
 import com.example.ui.components.UnlimplayBadgeColor
 import com.example.ui.components.VimeusBadgeColor
 import com.example.ui.components.contentTypeLabelColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SearchScreen(
@@ -162,6 +167,17 @@ fun SearchScreen(
     var selectedUnlimplay by remember { mutableStateOf<UnlimplayMedia?>(null) }
     var selectedEmbed by remember { mutableStateOf<Pair<TmdbEmbedSource, UnlimplayMedia>?>(null) }
     var selectedIptvSeries by remember { mutableStateOf<IptvSeries?>(null) }
+
+    val novatvStore = remember { Novatv.config(context.applicationContext) }
+    val novatvVersion by novatvStore.version.collectAsState()
+    val novatvOn = remember(enabledSources, novatvVersion) {
+        "novatv" in enabledSources && novatvStore.isVodEnabled()
+    }
+    var novatvSubmittedQuery by remember { mutableStateOf("") }
+    var novatvResults by remember { mutableStateOf<List<NovatvCard>>(emptyList()) }
+    var novatvLoading by remember { mutableStateOf(false) }
+    var novatvError by remember { mutableStateOf<String?>(null) }
+    var selectedNovatv by remember { mutableStateOf<NovatvCard?>(null) }
 
     fun submitNsrSearch() {
         val cleanQuery = query.trim()
@@ -276,6 +292,36 @@ fun SearchScreen(
         }
     }
 
+    fun submitNovatvSearch() {
+        val cleanQuery = query.trim()
+        if (!novatvOn || cleanQuery.length < 2 || selectedFilter == "Canales") return
+        if (cleanQuery == novatvSubmittedQuery && novatvLoading) return
+
+        novatvSubmittedQuery = cleanQuery
+        novatvLoading = true
+        novatvError = null
+        novatvResults = emptyList()
+
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) { Novatv.search(cleanQuery) }
+                if (novatvSubmittedQuery == cleanQuery) {
+                    novatvResults = result
+                    novatvError = null
+                }
+            } catch (e: Throwable) {
+                if (novatvSubmittedQuery == cleanQuery) {
+                    novatvError = e.message?.takeIf { it.isNotBlank() }
+                        ?: "Magis rechazó la búsqueda."
+                }
+            } finally {
+                if (novatvSubmittedQuery == cleanQuery) {
+                    novatvLoading = false
+                }
+            }
+        }
+    }
+
     fun runSearch(searchText: String = query) {
         if (query != searchText) {
             query = searchText
@@ -290,6 +336,8 @@ fun SearchScreen(
             if (query.trim() == cleanQuery) submitUnlimplaySearch()
             delay(300)
             if (query.trim() == cleanQuery) submitVimeusSearch()
+            delay(300)
+            if (query.trim() == cleanQuery) submitNovatvSearch()
         }
         keyboard?.hide()
         if (cleanQuery.length >= 2) {
@@ -343,6 +391,16 @@ fun SearchScreen(
         return
     }
 
+    selectedNovatv?.let { card ->
+        NovatvDetailScreen(
+            card = card,
+            primaryColor = primaryColor,
+            onPlay = { item -> onPlayItem(item) },
+            onBack = { selectedNovatv = null }
+        )
+        return
+    }
+
     selectedNsr?.let { media ->
         NsrPlayDetailScreen(
             media = media,
@@ -387,6 +445,10 @@ fun SearchScreen(
         return
     }
 
+    val showNovatv = novatvOn && selectedFilter != "Canales" &&
+        novatvSubmittedQuery.isNotBlank() &&
+        novatvSubmittedQuery == query.trim()
+
     val showNsr = "nsr" in enabledSources && selectedFilter != "Canales" &&
         nsrSubmittedQuery.isNotBlank() &&
         nsrSubmittedQuery == query.trim()
@@ -429,6 +491,15 @@ fun SearchScreen(
 
     val noLocal = iptvResults.isEmpty()
     val iptvReady = iptvSubmittedQuery.isNotBlank() && iptvSubmittedQuery == query.trim()
+    val novatvVisibleResults = remember(novatvResults, selectedFilter) {
+        when (selectedFilter) {
+            "Películas" -> novatvResults.filter { !it.isSeriesLike }
+            "Series" -> novatvResults.filter { it.isSeriesLike }
+            else -> novatvResults
+        }
+    }
+    val noNovatv = !showNovatv ||
+        (novatvVisibleResults.isEmpty() && !novatvLoading && novatvError == null)
     val noNsr = !showNsr || (nsrVisibleResults.isEmpty() && !nsrLoading && nsrError == null)
     val noVimeus = !showVimeus ||
         (vimeusVisibleResults.isEmpty() && !vimeusLoading && vimeusError == null)
@@ -626,7 +697,47 @@ fun SearchScreen(
         }
     }
 
+    val novatvPosterItems = remember(showNovatv, novatvVisibleResults) {
+        if (!showNovatv) emptyList() else novatvVisibleResults.map { card ->
+            val typeLabel = when (card.kind) {
+                "series" -> "Serie"
+                "anime" -> "Anime"
+                "kids" -> "Infantil"
+                "live" -> "Canal"
+                else -> "Película"
+            }
+            SearchPosterItem(
+                key = "novatv:${card.id}",
+                title = card.title,
+                posterUrl = card.poster.takeIf { it.isNotBlank() },
+                typeLabel = typeLabel,
+                typeColor = contentTypeLabelColor(typeLabel),
+                subtitle = listOfNotNull(
+                    card.year.takeIf { it.isNotBlank() },
+                    card.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                ).joinToString(" · ").ifBlank { null },
+                isWatched = false,
+                sourceLabel = "MAGIS",
+                sourceColor = NovatvBadgeColor
+            )
+        }
+    }
+
     val providerSections = buildList {
+        if (showNovatv) add(
+            ProviderSectionUi(
+                id = "novatv",
+                label = "Magis",
+                badgeColor = NovatvBadgeColor,
+                items = novatvPosterItems,
+                resultCount = novatvVisibleResults.size,
+                isLoading = novatvLoading,
+                error = novatvError,
+                emptyMessage = "Magis no devolvió títulos para \"$novatvSubmittedQuery\".",
+                onRetry = { submitNovatvSearch() },
+                onOpen = { index -> selectedNovatv = novatvVisibleResults[index] }
+            )
+        )
         if (showNsr) add(
             ProviderSectionUi(
                 id = "nsr",
@@ -1087,7 +1198,7 @@ fun SearchScreen(
                     )
                 }
             }
-        } else if (noLocal && noNsr && noVimeus && noUnlimplay) {
+        } else if (noLocal && noNsr && noVimeus && noUnlimplay && noNovatv) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()

@@ -123,8 +123,178 @@ object PlayerAdBlocker {
     )
 
     private val GAMBLING_HOST_SUFFIXES = setOf(
-        "bc.game", "stake.com", "gg.bet", "blaze.com", "blaze.bet"
+        "bc.game", "stake.com", "gg.bet", "blaze.com", "blaze.bet",
+        // Observed Pin-Up preroll landing network in Unlimplay (3.13).
+        "p91up4672.com"
     )
+
+    /**
+     * Pin-Up is the casino network reported as an unskippable overlay in the
+     * added video sources. It is blocked even when the rest of the optional
+     * gambling shield is turned off: the reported page is
+     * https://pin-up.world/es-mx/casino and its clones use the same brand
+     * token (pin-up / pinup) with different TLDs or numeric suffixes.
+     */
+    private val PIN_UP_HOST_TOKENS = listOf("pin-up", "pinup")
+    private val PIN_UP_HOST_SUFFIXES = listOf(
+        "pin-up.world", "pinup.world", "pin-up.casino", "pinup.casino",
+        "pin-up.bet", "pinup.bet", "p91up4672.com"
+    )
+
+    /** Possible TV domains for brands whose base name does not contain a dot. */
+    private const val BRAND_TLD_REGEX = """[a-z0-9-]*\.[a-z]{2,24}"""
+    private val AD_LANDING_MARKER = Regex(
+        """(?:[?&](?:landing_id|form_email|form_phone|trid|s[1-5])=|preroll)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /**
+     * True when the request targets a known betting/casino brand or one of
+     * its numeric clones (pin-up.world, 1xbet-es.com, melbet-123.com...).
+     *
+     * Provider embeds get their cosmetic adblock disabled on purpose (their
+     * anti-adblock bait scripts would otherwise break the player), but casino
+     * pop-unders are injected as full-page iframes/subframes that cover the
+     * video. Those must stay blocked regardless of that mode.
+     */
+    fun isGamblingUrl(url: String): Boolean {
+        return matchesGamblingTarget(url, GAMBLING_HOST_TOKENS, GAMBLING_HOST_SUFFIXES)
+    }
+
+    /** Hard block for the Pin-Up casino page and every Pin-Up clone. */
+    fun isPinUpUrl(url: String): Boolean {
+        return matchesGamblingTarget(url, PIN_UP_HOST_TOKENS, PIN_UP_HOST_SUFFIXES)
+    }
+
+    /**
+     * True for a direct casino host or for a redirect/tracker URL that hides
+     * one in its query, path or fragment (including double percent-encoding).
+     * Pin-Up is always blocked; the rest follows the user's preference.
+     */
+    fun isGamblingBlocked(url: String, blockAllGambling: Boolean = true): Boolean {
+        if (isPinUpUrl(url)) return true
+        return blockAllGambling && isGamblingUrl(url)
+    }
+
+    private fun matchesGamblingTarget(
+        url: String,
+        tokens: List<String>,
+        suffixes: Collection<String>
+    ): Boolean {
+        if (url.isBlank()) return false
+        if (hostMatchesBrand(hostOf(url), tokens, suffixes)) return true
+        // Ad redirects rarely point at the casino directly: the player loads
+        // tracker.example/go?u=https%3A%2F%2Fpin-up.world%2F... and only the
+        // tracker host reaches WebView. Inspect a few URL-decoding layers so
+        // the hidden destination is blocked before the tracker can execute.
+        for (variant in decodedVariants(url)) {
+            if (containsWrappedBrand(variant, tokens, suffixes)) return true
+        }
+        return false
+    }
+
+    private fun hostOf(url: String): String = try {
+        Uri.parse(url).host?.lowercase(Locale.ROOT).orEmpty()
+    } catch (_: Exception) {
+        ""
+    }
+
+    private fun hostMatchesBrand(
+        host: String,
+        tokens: List<String>,
+        suffixes: Collection<String>
+    ): Boolean {
+        if (host.isBlank()) return false
+        for (suffix in suffixes) {
+            if (host == suffix || host.endsWith(".$suffix")) return true
+        }
+        for (token in tokens) {
+            if (host.contains(token)) return true
+        }
+        return false
+    }
+
+    private fun decodedVariants(url: String): List<String> {
+        val variants = ArrayList<String>(5)
+        var value = url
+        repeat(4) {
+            variants.add(value)
+            val decoded = try {
+                Uri.decode(value)
+            } catch (_: Exception) {
+                value
+            }
+            if (decoded == value) return variants
+            value = decoded
+        }
+        variants.add(value)
+        return variants
+    }
+
+    private val EMBEDDED_URL = Regex(
+        """(?i)(?:https?:)?//([^/\s?#"'<>]+)"""
+    )
+
+    private fun containsWrappedBrand(
+        text: String,
+        tokens: List<String>,
+        suffixes: Collection<String>
+    ): Boolean {
+        val lower = text.replace('\\', '/').lowercase(Locale.ROOT)
+        // Campaign landings rotate random domains and only reveal the casino
+        // in a tracking value, e.g. .../gGL/?landing_id=3502&s3=pinup_preroll_...
+        if (containsCampaignBrand(lower, tokens)) return true
+        // Full URLs left in redirect parameters after percent-decoding.
+        for (match in EMBEDDED_URL.findAll(lower)) {
+            val authority = match.groupValues[1]
+            val host = authority.substringAfterLast('@')
+                .substringBefore(':')
+                .trimEnd('.')
+            if (hostMatchesBrand(host, tokens, suffixes)) return true
+        }
+        // Also catch bare destinations such as "u=pin-up.world/es-mx/casino"
+        // or "next=//www.pin-up.world" without a scheme.
+        val bareSuffixes = suffixes + tokens.filter { it.contains('.') }
+        for (suffix in bareSuffixes) {
+            if (containsBoundedDomain(lower, suffix)) return true
+        }
+        for (token in tokens) {
+            if (token.contains('.')) continue
+            val pattern = Regex(
+                "(?<![a-z0-9-])" + Regex.escape(token) + BRAND_TLD_REGEX +
+                    """(?=[:/?#&"'\s]|$)"""
+            )
+            if (pattern.containsMatchIn(lower)) return true
+        }
+        return false
+    }
+
+    private fun containsCampaignBrand(text: String, tokens: List<String>): Boolean {
+        if (!AD_LANDING_MARKER.containsMatchIn(text)) return false
+        for (token in tokens) {
+            var at = text.indexOf(token)
+            while (at >= 0) {
+                val before = if (at == 0) '\u0000' else text[at - 1]
+                val after = text.getOrNull(at + token.length) ?: '\u0000'
+                if (!before.isLetterOrDigit() && !after.isLetterOrDigit()) return true
+                at = text.indexOf(token, at + 1)
+            }
+        }
+        return false
+    }
+
+    private fun containsBoundedDomain(text: String, domain: String): Boolean {
+        var at = text.indexOf(domain)
+        while (at >= 0) {
+            val before = if (at == 0) '\u0000' else text[at - 1]
+            val after = text.getOrNull(at + domain.length) ?: '\u0000'
+            val beforeIsHostChar = before.isLetterOrDigit() || before == '-'
+            val afterIsHostChar = after.isLetterOrDigit() || after == '-'
+            if (!beforeIsHostChar && !afterIsHostChar) return true
+            at = text.indexOf(domain, at + 1)
+        }
+        return false
+    }
 
     fun isAdUrl(url: String, blockGamblingAds: Boolean = true): Boolean {
         if (url.isBlank()) return false
@@ -134,17 +304,13 @@ object PlayerAdBlocker {
             return false
         }
 
+        // Pin-Up is a hard block; the other casino brands respect the toggle.
+        // Check this before the host early-return: wrappers with an opaque or
+        // missing host can still carry the casino destination in a parameter.
+        if (isGamblingBlocked(url, blockGamblingAds)) return true
         val host = uri.host?.lowercase(Locale.ROOT) ?: return false
         for (suffix in BLOCKED_HOST_SUFFIXES) {
             if (host == suffix || host.endsWith(".$suffix")) return true
-        }
-        if (blockGamblingAds) {
-            for (suffix in GAMBLING_HOST_SUFFIXES) {
-                if (host == suffix || host.endsWith(".$suffix")) return true
-            }
-            for (token in GAMBLING_HOST_TOKENS) {
-                if (host.contains(token)) return true
-            }
         }
 
         val lowerUrl = url.lowercase(Locale.ROOT)
@@ -153,6 +319,496 @@ object PlayerAdBlocker {
         }
         return false
     }
+
+    private fun jsStringList(values: Collection<String>): String =
+        values.joinToString(prefix = "[", postfix = "]") { value ->
+            "\"" + value
+                .replace("\\", "\\\\")
+                .replace("\"", "\\\"") + "\""
+        }
+
+    /**
+     * Runs at document-start in every frame. Network interception is the
+     * first line of defence; this second one also removes creatives already
+     * painted by an unknown ad/tracker domain, where the iframe/image URL
+     * does not contain the casino host but the clickable anchor does. It is
+     * deliberately passive (no window.open/alert overrides) so it does not
+     * trip the anti-adblock probes that broke playback in earlier versions.
+     *
+     * Keep this script ES5-compatible: some TV boxes still use old WebViews.
+     */
+    fun gamblingGuardScript(
+        blockAllGambling: Boolean = true,
+        logFrames: Boolean = false
+    ): String {
+        val tokens = if (blockAllGambling) GAMBLING_HOST_TOKENS else PIN_UP_HOST_TOKENS
+        val suffixes = if (blockAllGambling) {
+            (GAMBLING_HOST_SUFFIXES + PIN_UP_HOST_SUFFIXES).distinct()
+        } else {
+            PIN_UP_HOST_SUFFIXES
+        }
+        val debugLog = if (logFrames) {
+            "try { console.log('[BHFRAME] ' + location.href + ' | top=' + " +
+                "(window.top === window)); } catch (e) {} " +
+                "setTimeout(function(){ try { " +
+                "var ov=document.getElementById('vast-preroll-overlay'); " +
+                "var b=document.getElementById('pbtn'); " +
+                "var m=document.getElementById('overlay-msg'); " +
+                "console.log('[BHSTATE] ' + location.href + ' | videos=' + " +
+                "document.querySelectorAll('video').length + ' | overlay=' + " +
+                "(ov ? getComputedStyle(ov).display : 'none') + ' | pbtn=' + " +
+                "(b ? getComputedStyle(b).visibility + '/' + b.className : 'none') + " +
+                "' | msg=' + (m ? m.textContent : '') + ' | body=' + " +
+                "(document.body ? document.body.className : '')); " +
+                "} catch (e) {} }, 3500);"
+        } else {
+            ""
+        }
+        return GAMBLING_GUARD_TEMPLATE
+            .replace("__BH_TOKENS__", jsStringList(tokens))
+            .replace("__BH_SUFFIXES__", jsStringList(suffixes))
+            .replace("__BH_DEBUG_LOG__", debugLog)
+    }
+
+    private val GAMBLING_GUARD_TEMPLATE = """
+        (function() {
+            if (window.__bloodersGamblingGuard) return;
+            window.__bloodersGamblingGuard = true;
+            __BH_DEBUG_LOG__
+
+            var TOKENS = __BH_TOKENS__;
+            var SUFFIXES = __BH_SUFFIXES__;
+            var CAMPAIGN = /(?:[?&](?:landing_id|form_email|form_phone|trid|s[1-5])=|preroll)/i;
+            var ATTRS = [
+                'href', 'src', 'action', 'data-href', 'data-url',
+                'data-redirect', 'data-target-url', 'style'
+            ];
+
+            function clean(value) {
+                return String(value == null ? '' : value)
+                    .replace(/\\/g, '/').toLowerCase();
+            }
+
+            function hostOf(raw) {
+                var value = clean(raw);
+                if (!value) return '';
+                try {
+                    var u = new URL(value, document.baseURI || location.href);
+                    return String(u.hostname || '').toLowerCase().replace(/\.$/, '');
+                } catch (e) {
+                    var m = value.match(/^(?:[a-z][a-z0-9+.-]*:)?\/\/([^\/?#]+)/);
+                    if (!m) return '';
+                    var authority = m[1].substring(m[1].lastIndexOf('@') + 1);
+                    if (authority.charAt(0) === '[') return '';
+                    return authority.split(':')[0].replace(/\.$/, '');
+                }
+            }
+
+            function hostMatches(host) {
+                if (!host) return false;
+                for (var i = 0; i < SUFFIXES.length; i++) {
+                    var s = SUFFIXES[i];
+                    var suffixAt = host.lastIndexOf('.' + s);
+                    if (host === s ||
+                        (suffixAt >= 0 && suffixAt === host.length - s.length - 1)) {
+                        return true;
+                    }
+                }
+                for (var j = 0; j < TOKENS.length; j++) {
+                    if (host.indexOf(TOKENS[j]) >= 0) return true;
+                }
+                return false;
+            }
+
+            function boundedDomain(text, domain) {
+                var at = text.indexOf(domain);
+                while (at >= 0) {
+                    var before = at === 0 ? '' : text.charAt(at - 1);
+                    var after = text.charAt(at + domain.length);
+                    if (!/[a-z0-9-]/.test(before) && !/[a-z0-9-]/.test(after)) {
+                        return true;
+                    }
+                    at = text.indexOf(domain, at + 1);
+                }
+                return false;
+            }
+
+            function bareBrandHost(text) {
+                for (var i = 0; i < SUFFIXES.length; i++) {
+                    if (boundedDomain(text, SUFFIXES[i])) return true;
+                }
+                for (var j = 0; j < TOKENS.length; j++) {
+                    var token = TOKENS[j];
+                    if (token.indexOf('.') >= 0) {
+                        if (boundedDomain(text, token)) return true;
+                        continue;
+                    }
+                    var pos = text.indexOf(token);
+                    while (pos >= 0) {
+                        var before = pos === 0 ? '' : text.charAt(pos - 1);
+                        var rest = text.substring(
+                            pos + token.length, pos + token.length + 80
+                        );
+                        if (!/[a-z0-9-]/.test(before) &&
+                            /^[a-z0-9-]*\.[a-z]{2,24}(?:[:/?#&"'\s]|$)/.test(rest)) {
+                            return true;
+                        }
+                        pos = text.indexOf(token, pos + 1);
+                    }
+                }
+                return false;
+            }
+
+            function bareBrandToken(text) {
+                if (!CAMPAIGN.test(text)) return false;
+                for (var i = 0; i < TOKENS.length; i++) {
+                    var token = TOKENS[i];
+                    var pos = text.indexOf(token);
+                    while (pos >= 0) {
+                        var before = pos === 0 ? '' : text.charAt(pos - 1);
+                        var after = text.charAt(pos + token.length);
+                        if (!/[a-z0-9]/.test(before) && !/[a-z0-9]/.test(after)) {
+                            return true;
+                        }
+                        pos = text.indexOf(token, pos + 1);
+                    }
+                }
+                return false;
+            }
+
+            function isGamblingTarget(raw) {
+                if (!raw) return false;
+                var value = String(raw);
+                for (var pass = 0; pass < 4; pass++) {
+                    var lower = clean(value);
+                    if (hostMatches(hostOf(lower)) || bareBrandHost(lower) ||
+                        bareBrandToken(lower)) return true;
+                    var urls = lower.match(/(?:https?:)?\/\/[^\/\s?#"'<>]+/g) || [];
+                    for (var i = 0; i < urls.length && i < 6; i++) {
+                        var candidate = urls[i];
+                        if (candidate.indexOf('//') === 0) candidate = 'https:' + candidate;
+                        if (hostMatches(hostOf(candidate))) return true;
+                    }
+                    var next;
+                    try { next = decodeURIComponent(value); } catch (e) { break; }
+                    if (next === value) break;
+                    value = next;
+                }
+                return false;
+            }
+
+            function hasVideo(el) {
+                try {
+                    return !!(el && el.querySelector && el.querySelector('video'));
+                } catch (e) { return false; }
+            }
+
+            function isProtectedPlayer(el) {
+                try {
+                    if (!el || !el.closest) return false;
+                    var tag = String(el.tagName || '').toLowerCase();
+                    if (tag === 'video' || tag === 'source' || tag === 'track') return true;
+                    // The provider's own VAST preroll/video container is not
+                    // the casino landing. Its short video must stay alive so
+                    // the provider can finish the preroll and start the movie.
+                    return !!el.closest(
+                        '#vast-preroll-overlay, #outstream-player, ' +
+                        '.outstream-slot, #vpaid-container, #iarea'
+                    );
+                } catch (e) { return false; }
+            }
+
+            function removeFloatingAncestor(el) {
+                var node = el;
+                var vw = window.innerWidth ||
+                    (document.documentElement && document.documentElement.clientWidth) || 1;
+                var vh = window.innerHeight ||
+                    (document.documentElement && document.documentElement.clientHeight) || 1;
+                for (var depth = 0; depth < 6 && node && node.nodeType === 1; depth++) {
+                    if (node === document.body || node === document.documentElement) break;
+                    try {
+                        var style = window.getComputedStyle(node);
+                        var fixed = style.position === 'fixed';
+                        var floating = fixed || style.position === 'absolute';
+                        if (floating) {
+                            var rect = node.getBoundingClientRect();
+                            var zi = parseInt(style.zIndex, 10);
+                            var above = isNaN(zi) ? fixed : zi >= 10;
+                            var big = rect.width >= vw * 0.25 &&
+                                rect.height >= vh * 0.15;
+                            if (above && big && !hasVideo(node)) {
+                                if (node.parentNode) node.parentNode.removeChild(node);
+                                return true;
+                            }
+                        }
+                    } catch (e) {}
+                    node = node.parentNode;
+                }
+                return false;
+            }
+
+            function purge(el) {
+                if (!el || el.nodeType !== 1) return false;
+                if (el === document.body || el === document.documentElement) return false;
+                if (el.getAttribute &&
+                    el.getAttribute('data-blooders-provider') === '1') return false;
+                if (isProtectedPlayer(el)) return false;
+                // Remove the overlay wrapper before detaching its child: once
+                // the anchor/iframe is removed it no longer has a parent to
+                // walk up to, leaving an empty casino overlay on screen.
+                if (removeFloatingAncestor(el)) return true;
+                var tag = String(el.tagName || '').toLowerCase();
+                if (tag === 'iframe' || tag === 'frame' ||
+                    tag === 'object' || tag === 'embed') {
+                    if (el.parentNode) el.parentNode.removeChild(el);
+                    return true;
+                }
+                if (tag === 'form') {
+                    el.setAttribute('action', 'about:blank');
+                    el.removeAttribute('target');
+                }
+                var holder = el;
+                if (tag === 'img' || tag === 'source' ||
+                    tag === 'video' || tag === 'picture') {
+                    var linked = el.closest ? el.closest('a') : null;
+                    holder = linked || el.parentNode || el;
+                }
+                if (holder && holder.nodeType === 1 && holder !== document.body &&
+                    holder !== document.documentElement) {
+                    var parent = holder.parentNode;
+                    if (parent) parent.removeChild(holder);
+                }
+                return true;
+            }
+
+            function inspect(el) {
+                if (!el || el.nodeType !== 1) return false;
+                if (el === document.body || el === document.documentElement) return false;
+                if (el.getAttribute &&
+                    el.getAttribute('data-blooders-provider') === '1') return false;
+                if (isProtectedPlayer(el)) return false;
+                for (var i = 0; i < ATTRS.length; i++) {
+                    var value = el.getAttribute ? el.getAttribute(ATTRS[i]) : null;
+                    if (value && isGamblingTarget(value)) return purge(el);
+                }
+                if (String(el.tagName || '').toLowerCase() === 'a') {
+                    var prop = '';
+                    try { prop = el.href || ''; } catch (e) {}
+                    if (prop && isGamblingTarget(prop)) return purge(el);
+                }
+                return false;
+            }
+
+            function inspectTree(root) {
+                if (!root || root.nodeType !== 1) return false;
+                var removed = inspect(root);
+                var nodes;
+                try {
+                    nodes = root.querySelectorAll(
+                        'a[href], area[href], form[action], iframe[src], ' +
+                        'frame[src], object[data], embed[src], img[src], ' +
+                        '[data-href], [data-url], [data-redirect], [data-target-url], ' +
+                        '[style*="pin-up" i], [style*="pinup" i]'
+                    );
+                } catch (e) { return removed; }
+                var limit = Math.min(nodes.length, 500);
+                for (var i = 0; i < limit; i++) {
+                    if (inspect(nodes[i])) removed = true;
+                }
+                return removed;
+            }
+
+            var pending = [];
+            var scheduled = false;
+            function flush() {
+                scheduled = false;
+                var roots = pending;
+                pending = [];
+                for (var i = 0; i < roots.length; i++) inspectTree(roots[i]);
+            }
+            function queue(node) {
+                if (!node || node.nodeType !== 1) return;
+                if (pending.length > 80) pending.shift();
+                pending.push(node);
+                if (!scheduled) {
+                    scheduled = true;
+                    setTimeout(flush, 30);
+                }
+            }
+
+            function installObserver() {
+                if (!document.documentElement) {
+                    setTimeout(installObserver, 10);
+                    return;
+                }
+                try {
+                    var observer = new MutationObserver(function(mutations) {
+                        for (var i = 0; i < mutations.length && i < 120; i++) {
+                            var m = mutations[i];
+                            if (m.type === 'attributes') {
+                                queue(m.target);
+                            } else {
+                                for (var j = 0; j < m.addedNodes.length; j++) {
+                                    var added = m.addedNodes[j];
+                                    if (added.nodeType === 1) queue(added);
+                                }
+                            }
+                        }
+                    });
+                    observer.observe(document.documentElement, {
+                        childList: true, subtree: true, attributes: true,
+                        attributeFilter: ATTRS
+                    });
+                } catch (e) {}
+            }
+
+            function clickableTarget(event) {
+                var node = event.target;
+                while (node && node.nodeType === 1) {
+                    var tag = String(node.tagName || '').toLowerCase();
+                    if (tag === 'a' || tag === 'area' || tag === 'form') return node;
+                    node = node.parentNode;
+                }
+                return null;
+            }
+
+            function blockCasinoClick(event) {
+                var el = clickableTarget(event);
+                if (!el) return;
+                var values = [
+                    el.getAttribute('href'), el.getAttribute('action'),
+                    el.getAttribute('data-href'), el.getAttribute('data-url')
+                ];
+                try {
+                    if (String(el.tagName || '').toLowerCase() === 'a') values.push(el.href);
+                } catch (e) {}
+                for (var i = 0; i < values.length; i++) {
+                    if (values[i] && isGamblingTarget(values[i])) {
+                        event.preventDefault();
+                        event.stopImmediatePropagation();
+                        if (event.stopPropagation) event.stopPropagation();
+                        purge(el);
+                        return;
+                    }
+                }
+            }
+
+            function removeChildFrame(source) {
+                if (!source) return;
+                var frames = document.querySelectorAll('iframe, frame');
+                for (var i = 0; i < frames.length; i++) {
+                    if (frames[i].contentWindow !== source) continue;
+                    if (frames[i].getAttribute &&
+                        frames[i].getAttribute('data-blooders-provider') === '1') return;
+                    purge(frames[i]);
+                    return;
+                }
+            }
+
+            window.addEventListener('message', function(event) {
+                if (event.data === '__bloodersGamblingFrame__') {
+                    removeChildFrame(event.source);
+                }
+            }, false);
+
+            var vanillaPrerollSeenAt = 0;
+            function bypassStalledPreroll() {
+                try {
+                    var ov = document.getElementById('vast-preroll-overlay');
+                    if (!ov || window.getComputedStyle(ov).display === 'none') {
+                        vanillaPrerollSeenAt = 0;
+                        return;
+                    }
+                    if (!vanillaPrerollSeenAt) {
+                        vanillaPrerollSeenAt = Date.now();
+                        return;
+                    }
+                    // Unlimplay's own VAST preroll can wait forever when its
+                    // casino tag is blocked. Its page exposes _vastStop() to
+                    // close that overlay without a callback; use it instead
+                    // of leaving the user on "Cargando anuncio...".
+                    var pbtn = document.getElementById('pbtn');
+                    var serversReady = pbtn &&
+                        !pbtn.classList.contains('pending') &&
+                        !pbtn.classList.contains('offline');
+                    if (serversReady && Date.now() - vanillaPrerollSeenAt >= 1400 &&
+                        typeof window._vastStop === 'function') {
+                        var playerEl = document.getElementById('player');
+                        var playerVisible = !!(playerEl &&
+                            window.getComputedStyle(playerEl).display !== 'none');
+                        vanillaPrerollSeenAt = 0;
+                        try { window._vastStop(); } catch (e) {}
+                        // _vastStop only closes the ad overlay; on the first
+                        // launch the provider still needs buildPlayer().
+                        if (!playerVisible &&
+                            typeof window.buildPlayer === 'function') {
+                            try { window.buildPlayer(); } catch (e) {}
+                        }
+                    }
+                } catch (e) {}
+            }
+
+            function reportSelfIfGambling() {
+                if (window.__bloodersGamblingSelfReported) return;
+                var href = '';
+                try { href = String(location.href || ''); } catch (e) {}
+                if (!href || !isGamblingTarget(href)) return;
+                window.__bloodersGamblingSelfReported = true;
+                // A redirect (HTTP 302/JS) is not reported to
+                // shouldInterceptRequest for its final URL. This frame knows
+                // its real URL: blank itself, then ask the parent to remove
+                // its iframe, or ask Android to restore the player when this
+                // is the top-level document.
+                try { window.stop(); } catch (e) {}
+                try {
+                    if (document.documentElement) {
+                        document.documentElement.style.display = 'none';
+                    }
+                } catch (e) {}
+                if (window.top === window) {
+                    try {
+                        if (window.BloodersShield &&
+                            window.BloodersShield.reportGamblingFrame) {
+                            window.BloodersShield.reportGamblingFrame(href);
+                        }
+                    } catch (e) {}
+                } else {
+                    var notify = function() {
+                        try {
+                            window.parent.postMessage('__bloodersGamblingFrame__', '*');
+                        } catch (e) {}
+                    };
+                    notify();
+                    setTimeout(notify, 150);
+                    setTimeout(notify, 600);
+                }
+            }
+
+            function sweep() {
+                reportSelfIfGambling();
+                bypassStalledPreroll();
+                if (document.documentElement) inspectTree(document.documentElement);
+            }
+
+            installObserver();
+            setTimeout(function() {
+                if (document.getElementById('vast-preroll-overlay')) {
+                    setInterval(bypassStalledPreroll, 500);
+                }
+            }, 900);
+            reportSelfIfGambling();
+            setTimeout(reportSelfIfGambling, 80);
+            setTimeout(reportSelfIfGambling, 500);
+            sweep();
+            document.addEventListener('DOMContentLoaded', sweep, true);
+            window.addEventListener('load', sweep, true);
+            var events = ['click', 'auxclick', 'mousedown', 'touchstart', 'submit'];
+            for (var e = 0; e < events.length; e++) {
+                document.addEventListener(events[e], blockCasinoClick, true);
+            }
+            setInterval(sweep, 2500);
+        })();
+    """.trimIndent()
 
     fun createEmptyResponse(): InputStream = ByteArrayInputStream(ByteArray(0))
 

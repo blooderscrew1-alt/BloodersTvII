@@ -3,6 +3,10 @@ package com.example.data.nativeplayer
 import com.example.data.network.HttpClients
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.Cookie
+import okhttp3.CookieJar
+import okhttp3.HttpUrl
+import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
 import java.net.URI
@@ -149,6 +153,155 @@ object NativeHlsResolver {
         val configJson = PELIX_CONFIG.find(text)?.groupValues?.getOrNull(1)
             ?: return null
         val config = runCatching { JSONObject(configJson) }.getOrNull() ?: return null
+        // TukiPlay's Clean Player (PelixPlay) no longer exposes the stream
+        // directly. It resolves servers through a form POST to /edge-data
+        // that needs: the base64 server `link`, the page token/validtime and
+        // the session cookie that the POST sets (the returned proxy stream
+        // must carry it). Reproduce exactly what pelixplay.js does.
+        val token = config.optJSONObject("token")
+        val base = runCatching {
+            URI(pageUrl).let {
+                "${it.scheme}://${it.host}"
+            }
+        }.getOrDefault("https://tukiplay.com")
+        val playerConfig = resolveTukiEdgeData(config, token, base)
+        return if (playerConfig != null) {
+            extractPlayable(playerConfig)
+        } else {
+            legacyTukiFallback(html, config, pageUrl)
+        }
+    }
+
+    /** New PelixPlay flow: POST /edge-data and return the proxied/direct stream. */
+    private fun resolveTukiEdgeData(
+        config: JSONObject,
+        token: JSONObject?,
+        base: String
+    ): JSONObject? {
+        val validtime = token?.optString("validtime").orEmpty()
+        val tokenValue = token?.optString("token").orEmpty()
+        if (validtime.isBlank() || tokenValue.isBlank()) return null
+        val edgePath = config.optString("edge").ifBlank { "/edge-data" }
+
+        val langs = config.optJSONObject("langs") ?: return null
+        val pick = pickTukiServer(langs) ?: return null
+        val link = pick.optString("link").trim()
+        if (link.isBlank()) return null
+
+        return postEdge(base + edgePath, link, validtime, tokenValue)
+    }
+
+    /**
+     * Chooses the server PelixPlay would: prefer Latino/ES and the most
+     * popular live servers; Vimeos is a last resort because even the site
+     * only uses it when nothing else loads.
+     */
+    private fun pickTukiServer(langs: JSONObject): JSONObject? {
+        val codes = mutableListOf<String>()
+        val all = langs.keys()
+        while (all.hasNext()) codes.add(all.next())
+        val ordered = codes.sortedBy { if (it.isLatinoKey()) 0 else 1 }
+
+        tailrec fun tryLang(rest: List<String>): JSONObject? {
+            if (rest.isEmpty()) return null
+            val lang = langs.optJSONObject(rest.first()) ?: return tryLang(rest.drop(1))
+            val server = bestTukiServer(lang)
+            if (server != null) return server
+            return tryLang(rest.drop(1))
+        }
+        return tryLang(ordered)
+    }
+
+    private fun String.isLatinoKey(): Boolean {
+        val k = lowercase()
+        return k == "latino" || k == "lat" || k == "esmx" || k == "es-mx" || k == "mx" ||
+            k == "es" || k == "esp" || k == "espanol"
+    }
+
+    private fun bestTukiServer(lang: JSONObject): JSONObject? {
+        val servers = lang.optJSONArray("servers") ?: return null
+        val live = mutableListOf<Pair<Long, JSONObject>>()
+        val ready = mutableListOf<Pair<Long, JSONObject>>()
+        for (index in 0 until servers.length()) {
+            val server = servers.optJSONObject(index) ?: continue
+            if (server.optString("link").isBlank()) continue
+            val name = server.optString("server").lowercase()
+            val score = server.optLong("popular", 0L) + server.optLong("picks", 0L) * 1_000_000L
+            val entry = score to server
+            if (name == "vimeos" || name.contains("vimeos")) ready.add(entry)
+            else live.add(entry)
+        }
+        val preferred = if (live.isNotEmpty()) live else ready
+        return preferred.maxWithOrNull(Comparator.comparingLong { it.first })?.second
+    }
+
+    private fun postEdge(edgeUrl: String, link: String, validtime: String, token: String): JSONObject? {
+        // /edge-data sets a session cookie that the returned proxy stream
+        // URL must carry. Use a cookie-bearing client for both requests.
+        val cookieClient = HttpClients.api.newBuilder()
+            .cookieJar(InMemoryCookieJar())
+            .build()
+        return try {
+            val body = okhttp3.FormBody.Builder()
+                .add("streaming", link)
+                .add("validtime", validtime)
+                .add("token", token)
+                .build()
+            val request = Request.Builder()
+                .url(edgeUrl)
+                .header("User-Agent", UA)
+                .header("Referer", edgeUrl.substringBefore("/edge"))
+                .header("Accept", "application/json,text/plain,*/*")
+                .post(body)
+                .build()
+            cookieClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val raw = response.body?.string()?.trim().orEmpty()
+                val json = runCatching { JSONObject(raw) }
+                    .getOrNull()
+                    ?.takeIf { it.optInt("codigo", -1) == 200 }
+                    ?: return null
+                // The proxy URL (stream_url) is the reliable, same-origin one;
+                // cdn_url is the raw CDN. Offer both when available.
+                val out = JSONObject()
+                out.put("stream", normalizeUrl(json.optString("stream_url")))
+                out.put("cdn", normalizeUrl(json.optString("cdn_url")))
+                out.put("referer", edgeUrl.substringBefore("/edge") + "/")
+                // Warm the proxy with the cookie so ExoPlayer gets a live
+                // session instead of a 403 on its own first request.
+                val stream = out.optString("stream")
+                if (stream.startsWith("http", true)) {
+                    warmProxy(cookieClient, stream, out.optString("referer"))
+                }
+                out
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun warmProxy(client: OkHttpClient, url: String, referer: String) {
+        try {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", UA)
+                .header("Referer", referer)
+                .header("Accept", "*/*")
+                .get()
+                .build()
+            client.newCall(req).execute().use { /* session warmed */ }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun extractPlayable(edge: JSONObject): String? {
+        val stream = edge.optString("stream").trim()
+        val cdn = edge.optString("cdn").trim()
+        // Prefer the same-origin proxy; fall back to the raw CDN master.
+        return stream.takeIf { it.startsWith("http", true) } ?: cdn.takeIf { it.startsWith("http", true) }
+    }
+
+    private fun legacyTukiFallback(html: String, config: JSONObject, pageUrl: String): String? {
         val playUrls = mutableListOf<String>()
         val langs = config.optJSONObject("langs") ?: config
         val keys = langs.keys()
@@ -312,6 +465,35 @@ object NativeHlsResolver {
             val body = response.body?.bytes() ?: return null
             if (body.size > 4 * 1024 * 1024) return null
             body.toString(Charsets.UTF_8)
+        }
+    }
+
+    /**
+     * Minimal in-memory cookie jar so the TukiPlay /edge-data session cookie is
+     * carried to the proxied stream URL (the same way the site's own browser
+     * does it). No persistence; it simply survives the resolve call.
+     */
+    private class InMemoryCookieJar : CookieJar {
+        private val store = HashMap<String, MutableList<Cookie>>()
+
+        override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
+            val host = url.host
+            synchronized(this) {
+                val list = store.getOrPut(host) { mutableListOf() }
+                list.clear()
+                list.addAll(cookies)
+            }
+        }
+
+        override fun loadForRequest(url: HttpUrl): List<Cookie> {
+            synchronized(this) {
+                val host = url.host
+                val candidates = store[host] ?: return emptyList()
+                val now = System.currentTimeMillis()
+                // Session cookies (no expiry) always survive; dated ones only
+                // if still valid.
+                return candidates.filter { it.expiresAt >= now }
+            }
         }
     }
 }

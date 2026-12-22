@@ -368,6 +368,7 @@ class PlayerWebActivity : ComponentActivity() {
     private var vimeusNativeMode: Boolean = false
     private var unlimplayEmbedMode: Boolean = false
     private var vimeusEmbedMode: Boolean = false
+    private var tukiplayEmbedMode: Boolean = false
     private var vimeusFallbackTried: Boolean = false
     private var blockGamblingAds: Boolean = true
     private var disableBuiltinAdblock: Boolean = false
@@ -394,8 +395,10 @@ class PlayerWebActivity : ComponentActivity() {
 
     private class PendingCommand(val id: Long, val text: String, val at: Long)
     private var restoringFromBlank = false
+    private var lastGamblingRestoreAt = 0L
     private var chromeMajorVersion: Int = 128
     private var extensionScriptHandler: ScriptHandler? = null
+    private var gamblingGuardHandler: ScriptHandler? = null
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
     private var customFitButton: View? = null
@@ -466,6 +469,12 @@ class PlayerWebActivity : ComponentActivity() {
             UnlimplayResolver.supports(startUrl) && !unlimplayNativeMode
         vimeusEmbedMode = useIframe &&
             isVimeusHost(startUrl) && !vimeusNativeMode
+        // TukiPlay now serves a self-contained Clean Player (PelixPlay) that
+        // auto-plays its own <video>. Synthetic taps would toggle pause or hit
+        // its own controls, so treat it like Unlimplay/Vimeus: let the page
+        // run untouched.
+        tukiplayEmbedMode = useIframe &&
+            TmdbEmbedSource.fromEmbedUrl(startUrl) == TmdbEmbedSource.TUKIPLAY
         blockGamblingAds = getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
             .getBoolean("block_gambling_ads", true)
         videoFitMode = VideoFitMode.fromId(
@@ -482,7 +491,17 @@ class PlayerWebActivity : ComponentActivity() {
         extensionNetworkFilter = ExtensionNetworkFilter(extensions)
 
         webView = WebView(this)
+        if (BuildConfig.DEBUG) {
+            // Permite inspeccionar los frames del reproductor con chrome://inspect
+            // en compilaciones de desarrollo. El APK perf/release no lo activa.
+            try {
+                WebView.setWebContentsDebuggingEnabled(true)
+            } catch (_: Throwable) {
+            }
+        }
+        webView.addJavascriptInterface(ShieldBridge(), "BloodersShield")
         configureWebView()
+        installGamblingGuard()
         val chromeMajor = Regex("Chrome/(\\d+)")
             .find(WebSettings.getDefaultUserAgent(this))
             ?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
@@ -848,6 +867,55 @@ class PlayerWebActivity : ComponentActivity() {
         webView.postDelayed({
             if (!isFinishing && isLoading) isLoading = false
         }, 20_000)
+    }
+
+    /**
+     * A top-level provider page may only stay on its own host. The wrapper
+     * document (iframe mode) is ours, so no HTTP(S) top-level navigation is
+     * legitimate there. This stops rotating ad/casino landing domains that
+     * are neither in a blocklist nor reported as redirect targets by WebView.
+     */
+    private fun hostOfUrl(url: String): String = runCatching {
+        android.net.Uri.parse(url).host.orEmpty().lowercase()
+    }.getOrDefault("")
+
+    private fun isWrapperDocument(url: String): Boolean =
+        useIframe && referer.isNotBlank() &&
+            url.trimEnd('/').equals(referer.trimEnd('/'), ignoreCase = true)
+
+    private fun isAllowedTopLevelNavigation(url: String): Boolean {
+        if (isWrapperDocument(url)) return true
+        if (useIframe) return false
+        val targetHost = hostOfUrl(url)
+        if (targetHost.isBlank()) return false
+        val allowedHosts = listOf(hostOfUrl(startUrl), hostOfUrl(referer))
+            .filter { it.isNotBlank() }
+        return allowedHosts.any { allowed ->
+            targetHost == allowed ||
+                targetHost.endsWith(".$allowed") ||
+                allowed.endsWith(".$targetHost")
+        }
+    }
+
+    private fun restoreAfterBlockedNavigation() {
+        if (!::webView.isInitialized || isFinishing || isDestroyed) return
+        if (PlayerAdBlocker.isGamblingBlocked(startUrl, blockGamblingAds)) return
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastGamblingRestoreAt > 1_500L) {
+            lastGamblingRestoreAt = now
+            errorMessage = null
+            if (useIframe) {
+                loadStartUrl()
+            } else {
+                webView.loadUrl(startUrl, mapOf("Referer" to referer))
+            }
+        } else if (errorMessage == null) {
+            // Do not spin forever if a provider redirects again immediately.
+            isLoading = false
+            loadProgress = 100
+            errorMessage =
+                "Se bloqueó una redirección de casino. Pulsa recargar para intentar reproducir de nuevo."
+        }
     }
 
     /**
@@ -1236,6 +1304,20 @@ class PlayerWebActivity : ComponentActivity() {
         }
     }
 
+    private inner class ShieldBridge {
+        @JavascriptInterface
+        fun reportGamblingFrame(url: String) {
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                // The guard only reports its own frame after checking it;
+                // re-check natively so a page cannot force arbitrary reloads.
+                if (PlayerAdBlocker.isGamblingBlocked(url, blockGamblingAds)) {
+                    restoreAfterBlockedNavigation()
+                }
+            }
+        }
+    }
+
     private fun markCurrentEpisodeWatched() {
         val key = episodeWatchKeys.getOrNull(episodeIndex).orEmpty()
         if (key.isNotBlank()) {
@@ -1291,7 +1373,29 @@ class PlayerWebActivity : ComponentActivity() {
         )
     }
 
+    /**
+     * The network filter cannot see a casino overlay created by an unknown
+     * ad/tracker script (the creative URL is not the casino domain, only its
+     * click target is). Inject the DOM guard in every frame at document-start
+     * so it also reaches cross-origin provider iframes, independently of the
+     * provider-compatibility mode that disables the cosmetic adblock.
+     */
+    private fun installGamblingGuard() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        gamblingGuardHandler = WebViewCompat.addDocumentStartJavaScript(
+            webView,
+            PlayerAdBlocker.gamblingGuardScript(blockGamblingAds, BuildConfig.DEBUG),
+            setOf("*")
+        )
+    }
+
     private fun loadStartUrl() {
+        if (PlayerAdBlocker.isGamblingBlocked(startUrl, blockGamblingAds)) {
+            errorMessage = "Enlace de casino bloqueado. Elige otra fuente para reproducir."
+            isLoading = false
+            loadProgress = 100
+            return
+        }
         if (useIframe) {
             val safeUrl = startUrl
                 .replace("&", "&amp;")
@@ -1312,6 +1416,7 @@ class PlayerWebActivity : ComponentActivity() {
                 <body>
                   <iframe src="$safeUrl"
                     width="100%" height="100%"
+                    data-blooders-provider="1"
                     allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                     allowfullscreen
                     referrerpolicy="origin"></iframe>
@@ -1384,10 +1489,17 @@ class PlayerWebActivity : ComponentActivity() {
                 // resource of every page, including large JS bundles.
                 val isAd = PlayerAdBlocker.isAdUrl(url, blockGamblingAds)
                 val mainFrameAd = request?.isForMainFrame == true && isAd
+                // Casino/betting redirects are blocked even when the
+                // provider embed disabled the cosmetic adblock: they arrive
+                // as full-page subframes that cover the video player. Pin-Up
+                // is a hard block; other brands follow the user's toggle.
+                val gamblingAd = PlayerAdBlocker.isGamblingBlocked(url, blockGamblingAds)
                 val blockedByExtension = !disableBuiltinAdblock &&
                     request?.isForMainFrame == false &&
                     extensionNetworkFilter.shouldBlock(url)
-                if (mainFrameAd || (!disableBuiltinAdblock && (isAd || blockedByExtension))) {
+                if (mainFrameAd || gamblingAd ||
+                    (!disableBuiltinAdblock && (isAd || blockedByExtension))
+                ) {
                     // Neutral stubs instead of empty bodies: a missing/adblocked
                     // resource is exactly what the providers' anti-adblock
                     // scripts look for.
@@ -1406,8 +1518,14 @@ class PlayerWebActivity : ComponentActivity() {
                     return true
                 }
                 val mainFrame = request?.isForMainFrame == true
+                if (mainFrame && !isAllowedTopLevelNavigation(url)) {
+                    // Ad landings on rotating domains try to replace the
+                    // wrapper/provider with a full-screen casino page.
+                    return true
+                }
                 if (PlayerAdBlocker.isAdUrl(url, blockGamblingAds) &&
-                    (!disableBuiltinAdblock || mainFrame)
+                    (!disableBuiltinAdblock || mainFrame ||
+                        PlayerAdBlocker.isGamblingUrl(url))
                 ) {
                     return true
                 }
@@ -1430,6 +1548,28 @@ class PlayerWebActivity : ComponentActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                val target = url.orEmpty()
+                if ((target.startsWith("http://", true) ||
+                        target.startsWith("https://", true)) &&
+                    !isAllowedTopLevelNavigation(target)
+                ) {
+                    // Server-side/JS redirects can commit before the
+                    // navigation callback cancels them. Restore our player.
+                    view?.stopLoading()
+                    restoreAfterBlockedNavigation()
+                    return
+                }
+                if (target.isNotBlank() &&
+                    PlayerAdBlocker.isGamblingBlocked(target, blockGamblingAds) &&
+                    !PlayerAdBlocker.isGamblingBlocked(startUrl, blockGamblingAds)
+                ) {
+                    // Some POST/JS redirects bypass shouldOverrideUrlLoading.
+                    // Never leave the player on the casino page: restore the
+                    // provider page instead (with a small anti-loop guard).
+                    view?.stopLoading()
+                    restoreAfterBlockedNavigation()
+                    return
+                }
                 if (!useIframe && url == "about:blank" && startUrl.isNotBlank() &&
                     !restoringFromBlank
                 ) {
@@ -1447,6 +1587,10 @@ class PlayerWebActivity : ComponentActivity() {
 
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
+                view?.evaluateJavascript(
+                    PlayerAdBlocker.gamblingGuardScript(blockGamblingAds, BuildConfig.DEBUG),
+                    null
+                )
                 if (!disableBuiltinAdblock) {
                     // Early anti-detection pass for WebViews without
                     // DOCUMENT_START_SCRIPT support. Idempotent.
@@ -1465,6 +1609,11 @@ class PlayerWebActivity : ComponentActivity() {
                 super.onPageFinished(view, url)
                 isLoading = false
                 loadProgress = 100
+                // Fallback for WebViews without document-start scripts.
+                view?.evaluateJavascript(
+                    PlayerAdBlocker.gamblingGuardScript(blockGamblingAds, BuildConfig.DEBUG),
+                    null
+                )
                 if (!disableBuiltinAdblock) {
                     view?.evaluateJavascript(AdBlockStealth.SCRIPT, null)
                     view?.evaluateJavascript(PlayerAdBlocker.PAGE_SCRIPT, null)
@@ -1483,18 +1632,22 @@ class PlayerWebActivity : ComponentActivity() {
                 )
                 view?.requestFocus()
                 if (useIframe) {
-                    // Cross-origin iframes cannot be scripted; a synthetic tap
-                    // in the centre presses the provider's own play overlay.
-                    webView.postDelayed({ tapCenter() }, 1_800)
-                    if (!unlimplayEmbedMode && !vimeusEmbedMode) {
-                        // Tap the usual lower-right "Saltar anuncio" position
-                        // without touching the central play/pause area. Skipped
-                        // on provider embeds: that corner is part of their own
-                        // bar (idioma, servidores, expandir, PiP).
-                        listOf(3_500L, 4_200L, 4_900L, 5_600L, 6_300L, 7_000L, 7_700L)
-                            .forEach { delayMs ->
-                                webView.postDelayed({ tapSkipArea() }, delayMs)
-                            }
+                    // TukiPlay's Clean Player auto-plays by itself; synthetic
+                    // taps would pause it or hit its own controls.
+                    if (!tukiplayEmbedMode) {
+                        // Cross-origin iframes cannot be scripted; a synthetic tap
+                        // in the centre presses the provider's own play overlay.
+                        webView.postDelayed({ tapCenter() }, 1_800)
+                        if (!unlimplayEmbedMode && !vimeusEmbedMode) {
+                            // Tap the usual lower-right "Saltar anuncio" position
+                            // without touching the central play/pause area. Skipped
+                            // on provider embeds: that corner is part of their own
+                            // bar (idioma, servidores, expandir, PiP).
+                            listOf(3_500L, 4_200L, 4_900L, 5_600L, 6_300L, 7_000L, 7_700L)
+                                .forEach { delayMs ->
+                                    webView.postDelayed({ tapSkipArea() }, delayMs)
+                                }
+                        }
                     }
                 }
                 if (url != null) {

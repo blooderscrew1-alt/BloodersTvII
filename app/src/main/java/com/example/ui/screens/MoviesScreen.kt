@@ -48,6 +48,10 @@ import com.example.data.nsrplay.NsrMedia
 import com.example.data.nsrplay.NsrMediaType
 import com.example.data.nsrplay.NsrPlayCatalogCache
 import com.example.data.nsrplay.NsrPlayRepository
+import com.example.data.novatv.Novatv
+import com.example.data.novatv.NovatvCard
+import com.example.data.novatv.NovatvCatalogCache
+import com.example.ui.components.NovatvRow
 import com.example.data.repository.IptvRepository
 import com.example.data.vimeus.VimeusCatalogCache
 import com.example.data.vimeus.VimeusMedia
@@ -95,19 +99,38 @@ fun MoviesScreen(
     val homeProvider by repository.homeProvider.collectAsState()
     val vimeusState by VimeusCatalogCache.state(VimeusType.MOVIE).collectAsState()
     val tmdbState by UnlimplayCatalogCache.state(UnlimplayType.MOVIE).collectAsState()
+    val videoSources by repository.videoSources.collectAsState()
+    val novatvStore = remember { Novatv.config(context.applicationContext) }
+    val novatvVersion by novatvStore.version.collectAsState()
+    val novatvOn = remember(videoSources, novatvVersion) {
+        videoSources.any { it.id == "novatv" && it.enabled } && novatvStore.isVodEnabled()
+    }
+    val novaState by NovatvCatalogCache.state("movies").collectAsState()
+    var selectedNovatv by remember { mutableStateOf<NovatvCard?>(null) }
     var selectedTuki by remember { mutableStateOf<UnlimplayMedia?>(null) }
     var selectedMovieMaster by remember { mutableStateOf<UnlimplayMedia?>(null) }
     var selectedNsr by remember { mutableStateOf<NsrMedia?>(null) }
     var selectedVimeus by remember { mutableStateOf<VimeusMedia?>(null) }
     var selectedUnlimplay by remember { mutableStateOf<UnlimplayMedia?>(null) }
 
-    LaunchedEffect(homeProvider) {
+    LaunchedEffect(homeProvider, novatvOn) {
         when (homeProvider) {
             "nsr" -> NsrPlayCatalogCache.ensureLoaded(context, NsrMediaType.MOVIE)
             "vimeus" -> VimeusCatalogCache.ensureLoaded(context, VimeusType.MOVIE)
             "unlimplay", "tukiplay", "moviemaster" ->
                 UnlimplayCatalogCache.ensureLoaded(context, UnlimplayType.MOVIE)
+            "novatv" -> if (novatvOn) NovatvCatalogCache.ensureLoaded(context, "movies")
         }
+    }
+
+    selectedNovatv?.let { card ->
+        NovatvDetailScreen(
+            card = card,
+            primaryColor = primaryColor,
+            onPlay = { item -> onPlayItem(item) },
+            onBack = { selectedNovatv = null }
+        )
+        return
     }
 
     selectedMovieMaster?.let { media ->
@@ -188,7 +211,8 @@ fun MoviesScreen(
     if (isContentLoaded && movies.isEmpty() && movieHistory.isEmpty() && nsrMovieHistory.isEmpty() &&
         vimeusMovieHistory.isEmpty() && unlimplayMovieHistory.isEmpty() &&
         nsrState.items.isEmpty() &&
-        !nsrState.isLoading && nsrState.error == null && nsrState.loadedAt > 0L
+        !nsrState.isLoading && nsrState.error == null && nsrState.loadedAt > 0L &&
+        !(homeProvider == "novatv" && novatvOn)
     ) {
         Box(
             modifier = modifier
@@ -378,6 +402,17 @@ fun MoviesScreen(
                     badgeText = "MOVIEMASTER",
                     badgeColor = MovieMasterBadgeColor,
                     serviceName = "MovieMaster"
+                )
+            }
+            "novatv" -> if (novatvOn) item {
+                NovatvRow(
+                    title = "Magis · Películas",
+                    state = novaState,
+                    primaryColor = primaryColor,
+                    onItemClick = { selectedNovatv = it },
+                    onRetry = {
+                        NovatvCatalogCache.ensureLoaded(context, "movies", force = true)
+                    }
                 )
             }
         }

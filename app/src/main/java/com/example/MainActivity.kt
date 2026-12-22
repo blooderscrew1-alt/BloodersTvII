@@ -251,7 +251,9 @@ fun MainApp(
             url = resolved.streamUrl,
             startPositionMs = resumePosition,
             isLive = resolved.isLiveContent,
-            title = resolved.name
+            title = resolved.name,
+            headers = resolved.headers,
+            backups = resolved.backupStreams
         )
         fullscreenQueue = resolvedQueue
         fullscreenItem = resolved

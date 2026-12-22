@@ -9,6 +9,16 @@ enum class ItemType {
     ADULT
 }
 
+/**
+ * Alternative URL for the same stream (mirror CDN). Connectors that hand out
+ * signed URLs (NovaTV/Magis) issue one token per CDN, so each candidate keeps
+ * its own headers. The player walks this list when the primary URL fails.
+ */
+data class StreamCandidate(
+    val url: String,
+    val headers: Map<String, String> = emptyMap()
+)
+
 data class PlaylistItem(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -37,7 +47,15 @@ data class PlaylistItem(
      * instead of a direct stream. These must be opened by [PlayerWebActivity]
      * in iframe mode, never by ExoPlayer.
      */
-    val isEmbed: Boolean = false
+    val isEmbed: Boolean = false,
+    /**
+     * Extra HTTP headers required by the source (Referer, Origin, Cookie...).
+     * Used when a connector (NovaTV, addons, Xtream) resolves a stream that
+     * only answers to a specific host/user agent.
+     */
+    val headers: Map<String, String> = emptyMap(),
+    /** Mirror URLs (with their own headers) tried in order when [streamUrl] fails. */
+    val backupStreams: List<StreamCandidate> = emptyList()
 ) {
     /**
      * Content kind of an adult entry. Older versions did not persist

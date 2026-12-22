@@ -24,6 +24,7 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import com.example.data.model.BufferMode
+import com.example.data.model.StreamCandidate
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -127,6 +128,10 @@ class SmartPlayerManager(private val context: Context) {
     private var currentStartPositionMs: Long = 0L
     private var currentIsLive: Boolean = false
     private var currentTitle: String? = null
+    private var currentHeaders: Map<String, String> = emptyMap()
+    private var currentPrimaryHeaders: Map<String, String> = emptyMap()
+    private var currentBackups: List<StreamCandidate> = emptyList()
+    private var currentBackupIndex: Int = 0
     private var retryAttempts: Int = 0
     private var useAlternateSource: Boolean = false
 
@@ -150,7 +155,7 @@ class SmartPlayerManager(private val context: Context) {
             releasePlayer()
             buildPlayer(bufferMode)
             if (currentUrl != null) {
-                playStream(currentUrl, pos, wasPlaying, currentIsLive, currentTitle)
+                playStream(currentUrl, pos, wasPlaying, currentIsLive, currentTitle, currentHeaders)
             }
         }
     }
@@ -273,16 +278,39 @@ class SmartPlayerManager(private val context: Context) {
             headers["Referer"] = "https://$host/"
             headers["Origin"] = "https://$host"
         }
+        // Connector-provided headers win over the defaults (case-insensitive key match).
+        for ((key, value) in currentHeaders) {
+            if (key.isBlank() || value.isBlank()) continue
+            headers.keys.firstOrNull { it.equals(key, ignoreCase = true) }?.let { headers.remove(it) }
+            headers[key] = value
+        }
         return headers
     }
 
     private fun createMediaSource(url: String, alternate: Boolean): MediaSource {
+        val headers = requestHeaders(url)
+        val customUa = headers.entries
+            .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }?.value
+            .orEmpty()
+            .ifBlank { null }
         val http = DefaultHttpDataSource.Factory()
-            .setUserAgent(if (alternate) ALT_USER_AGENT else USER_AGENT)
+            .setUserAgent(
+                when {
+                    // Connector-mandated UA (signed URLs: Magis/NovaTV, etc.)
+                    // must win even on the alternate retry or auth breaks.
+                    customUa != null -> customUa
+                    alternate -> ALT_USER_AGENT
+                    else -> USER_AGENT
+                }
+            )
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(if (alternate) 15_000 else 10_000)
             .setReadTimeoutMs(if (alternate) 20_000 else 15_000)
-            .setDefaultRequestProperties(requestHeaders(url))
+            // User-Agent is applied through setUserAgent (so the retry can swap
+            // it); keeping it out of the default properties avoids overriding it.
+            .setDefaultRequestProperties(
+                headers.filterKeys { !it.equals("User-Agent", ignoreCase = true) }
+            )
 
         val base: DataSource.Factory = DefaultDataSource.Factory(context, http)
 
@@ -338,11 +366,17 @@ class SmartPlayerManager(private val context: Context) {
         startPositionMs: Long = 0L,
         autoPlay: Boolean = true,
         isLive: Boolean = false,
-        title: String? = null
+        title: String? = null,
+        headers: Map<String, String> = emptyMap(),
+        backups: List<StreamCandidate> = emptyList()
     ) {
         currentStreamUrl = url
         currentIsLive = isLive
         currentTitle = title
+        currentHeaders = headers
+        currentPrimaryHeaders = headers
+        currentBackups = backups.filter { it.url.isNotBlank() && it.url != url }
+        currentBackupIndex = 0
         currentStartPositionMs = startPositionMs.coerceAtLeast(0L)
         retryAttempts = 0
         useAlternateSource = false
@@ -361,6 +395,37 @@ class SmartPlayerManager(private val context: Context) {
         _isPlaying.value = false
         val detail = error.localizedMessage?.takeIf { it.isNotBlank() }
             ?: "Error de fuente"
+
+        // Mirror CDNs handed out by the connector (NovaTV/Magis issue one signed
+        // token per CDN): walk them before retrying the failed URL. The first
+        // CDN can answer 403 while another one streams the same media.
+        val backup = currentBackups.getOrNull(currentBackupIndex)
+        if (backup != null) {
+            currentBackupIndex++
+            retryAttempts = 0
+            useAlternateSource = false
+            externalLaunchedForUrl = null
+            val merged = LinkedHashMap(currentPrimaryHeaders)
+            for ((key, value) in backup.headers) {
+                if (key.isBlank() || value.isBlank()) continue
+                merged.keys.firstOrNull { it.equals(key, ignoreCase = true) }?.let { merged.remove(it) }
+                merged[key] = value
+            }
+            currentHeaders = if (backup.headers.isEmpty()) currentPrimaryHeaders else merged
+            currentStreamUrl = backup.url
+            _streamUrl.value = backup.url
+            val played = player.currentPosition
+            val duration = player.duration
+            val position = if (played > 0L && duration > 0L) {
+                played.coerceAtMost((duration - 1_000L).coerceAtLeast(0L))
+            } else {
+                currentStartPositionMs
+            }
+            _errorMessage.value =
+                "Reintentando con otro servidor (${currentBackupIndex + 1}/${currentBackups.size + 1})..."
+            attachCurrentMedia(position, autoPlay = true)
+            return
+        }
 
         if (retryAttempts >= MAX_ERROR_RETRIES) {
             _errorMessage.value = "$detail. Usa «Otra app» si continúa."
@@ -387,7 +452,15 @@ class SmartPlayerManager(private val context: Context) {
         val player = exoPlayer
         if (player == null) {
             currentStreamUrl?.let {
-                playStream(it, currentStartPositionMs, true, currentIsLive, currentTitle)
+                playStream(
+                    it,
+                    currentStartPositionMs,
+                    true,
+                    currentIsLive,
+                    currentTitle,
+                    currentHeaders,
+                    currentBackups.drop(currentBackupIndex)
+                )
             }
             return
         }
@@ -397,7 +470,8 @@ class SmartPlayerManager(private val context: Context) {
                 currentStartPositionMs,
                 true,
                 currentIsLive,
-                currentTitle
+                currentTitle,
+                currentHeaders
             )
         } else {
             player.play()

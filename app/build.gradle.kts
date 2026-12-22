@@ -41,8 +41,8 @@ android {
     // TV-box installers reject manifest/API combinations they do not know.
     minSdk = 24
     targetSdk = 36
-    versionCode = 113
-    versionName = "3.10"
+    versionCode = 117
+    versionName = "3.14"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -187,8 +187,6 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
 }
-
-
 
 
 

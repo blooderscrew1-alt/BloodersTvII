@@ -409,7 +409,7 @@ fun SettingsScreen(
         item {
             SettingsCard(
                 title = "Bloqueo de anuncios de apuestas y casino",
-                subtitle = "Bloquea dominios publicitarios de apuestas, casino y clones con subdominios variables.",
+                subtitle = "Bloquea Pin-Up y clones, redirecciones camufladas y anuncios incrustados en el reproductor y las vistas previas.",
                 icon = Icons.Default.Block,
                 primaryColor = primaryColor
             ) {
@@ -425,7 +425,7 @@ fun SettingsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Se aplica a NSRPlay, Vimeus y Unlimplay. Puede requerir reiniciar el reproductor.",
+                            text = "Se aplica a todas las fuentes web (reproductor y vistas previas). Pin-Up queda bloqueado siempre; el interruptor controla el resto de marcas. Puede requerir reiniciar el reproductor.",
                             color = Color(0xFF8F9DAA),
                             fontSize = 10.sp
                         )
@@ -1020,6 +1020,7 @@ private fun AllVideoSourcesSettingsContent(
                                     "facilitoplay" -> "FacilitoPlay"
                                     "moviemaster" -> "MovieMaster"
                                     "tukiplay" -> "TukiPlay"
+                                    "novatv" -> "Magis (TV y VOD)"
                                     else -> source.id
                                 },
                                 color = Color.White,
@@ -1072,6 +1073,7 @@ private fun AllVideoSourcesSettingsContent(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
                         "tukiplay" to "TukiPlay",
+                        "novatv" to "Magis",
                         "moviemaster" to "MovieMaster",
                         "vimeus" to "Vimeus",
                         "unlimplay" to "Unlimplay",
@@ -1105,6 +1107,9 @@ private fun AllVideoSourcesSettingsContent(
 
         item { ProviderSectionLabel("NSRPlay", primaryColor) }
         item { NsrPlaySettingsContent(primaryColor = primaryColor, embedded = true) }
+
+        item { ProviderSectionLabel("Magis · TV y VOD", primaryColor) }
+        item { NovatvSettingsContent(repository = repository, primaryColor = primaryColor, embedded = true) }
     }
 }
 

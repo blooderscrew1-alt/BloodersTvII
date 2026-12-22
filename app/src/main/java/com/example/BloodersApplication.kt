@@ -13,6 +13,13 @@ import coil.memory.MemoryCache
  */
 class BloodersApplication : Application(), ImageLoaderFactory {
 
+    override fun onCreate() {
+        super.onCreate()
+        // NovaTV connectors need SharedPreferences + bundled assets ready before
+        // any screen asks for a catalog.
+        com.example.data.novatv.Novatv.init(this)
+    }
+
     override fun newImageLoader(): ImageLoader =
         ImageLoader.Builder(this)
             .crossfade(false)

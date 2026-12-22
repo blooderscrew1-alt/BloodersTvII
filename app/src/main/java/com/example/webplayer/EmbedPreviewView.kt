@@ -12,6 +12,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -239,6 +240,7 @@ private class EmbedPreviewHolder(
     val webView: WebView = WebView(context)
     private var destroyed = false
     private var embedUrl: String = ""
+    private var blockGamblingAds: Boolean = true
     // True between ON_STOP and ON_START: the WebView was emptied so the
     // hardware video decoder is released while another player is in front.
     private var released = false
@@ -249,6 +251,10 @@ private class EmbedPreviewHolder(
 
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
     private fun configure(context: Context) {
+        blockGamblingAds = context.getSharedPreferences(
+            "blooders_tv_prefs",
+            Context.MODE_PRIVATE
+        ).getBoolean("block_gambling_ads", true)
         webView.setBackgroundColor(AndroidColor.BLACK)
         // The preview is display-only: keys stay on the Compose card.
         webView.isFocusable = false
@@ -297,9 +303,28 @@ private class EmbedPreviewHolder(
                 PREVIEW_SCRIPT,
                 setOf("*")
             )
+            // Mini previews load the same provider embeds as the fullscreen
+            // player. Shield them from the Pin-Up overlay too, otherwise the
+            // casino page covers the channel while the user zaps.
+            WebViewCompat.addDocumentStartJavaScript(
+                webView,
+                PlayerAdBlocker.gamblingGuardScript(blockGamblingAds),
+                setOf("*")
+            )
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val target = request?.url?.toString() ?: return null
+                if (PlayerAdBlocker.isGamblingBlocked(target, blockGamblingAds)) {
+                    return PlayerAdBlocker.createShieldResponse(target)
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -314,10 +339,22 @@ private class EmbedPreviewHolder(
                 return request?.isForMainFrame == true
             }
 
+            override fun onPageCommitVisible(view: WebView?, url: String?) {
+                super.onPageCommitVisible(view, url)
+                view?.evaluateJavascript(
+                    PlayerAdBlocker.gamblingGuardScript(blockGamblingAds),
+                    null
+                )
+            }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 onLoaded()
                 view?.evaluateJavascript(PREVIEW_SCRIPT, null)
+                view?.evaluateJavascript(
+                    PlayerAdBlocker.gamblingGuardScript(blockGamblingAds),
+                    null
+                )
                 // WebViews without document-start scripts cannot run the
                 // script inside the cross-origin iframe; the main frame is
                 // still muted here as a best effort.
@@ -355,6 +392,15 @@ private class EmbedPreviewHolder(
                 // own fullscreen surface; the user opens fullscreen himself.
                 callback?.onCustomViewHidden()
             }
+
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: android.os.Message?
+            ): Boolean {
+                return false
+            }
         }
     }
 
@@ -387,6 +433,7 @@ private class EmbedPreviewHolder(
             <body>
               <iframe src="$safeUrl"
                 width="100%" height="100%"
+                data-blooders-provider="1"
                 allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
                 allowfullscreen
                 referrerpolicy="origin"></iframe>

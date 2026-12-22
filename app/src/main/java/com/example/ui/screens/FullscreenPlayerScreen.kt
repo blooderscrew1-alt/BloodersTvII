@@ -231,7 +231,9 @@ fun FullscreenPlayerScreen(
             url = resolved.streamUrl,
             startPositionMs = resumePosition,
             isLive = resolved.isLiveContent,
-            title = resolved.name
+            title = resolved.name,
+            headers = resolved.headers,
+            backups = resolved.backupStreams
         )
     }
 

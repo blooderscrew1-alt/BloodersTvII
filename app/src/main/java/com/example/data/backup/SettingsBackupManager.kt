@@ -6,6 +6,7 @@ import com.example.data.model.ItemType
 import com.example.data.model.PlaylistSource
 import com.example.data.model.SourceType
 import com.example.data.model.ThemeAccent
+import com.example.data.novatv.NovatvConfigStore
 import com.example.data.nsrplay.NsrPlayConfigStore
 import com.example.data.parser.IptvDownloader
 import com.example.data.parser.M3uParser
@@ -41,6 +42,7 @@ object SettingsBackupManager {
         val nsrStore = NsrPlayConfigStore(context.applicationContext)
         val vimeusStore = VimeusConfigStore(context.applicationContext)
         val unlimplayStore = UnlimplayConfigStore(context.applicationContext)
+        val novatvStore = NovatvConfigStore(context.applicationContext)
 
         val playlists = JSONArray()
         val warnings = JSONArray()
@@ -103,6 +105,14 @@ object SettingsBackupManager {
                 JSONObject().apply {
                     put("apiKey", unlimplayStore.apiKey())
                     put("baseUrl", unlimplayStore.baseUrl())
+                }
+            )
+            put(
+                "novatv",
+                JSONObject().apply {
+                    put("vodEnabled", novatvStore.isVodEnabled())
+                    put("tvEnabled", novatvStore.isTvEnabled())
+                    put("connectors", novatvStore.connectorsJson())
                 }
             )
         }
@@ -191,6 +201,16 @@ object SettingsBackupManager {
                     apiKey = unlimplay.optString("apiKey").takeIf { it.isNotBlank() },
                     baseUrl = unlimplay.optString("baseUrl").takeIf { it.isNotBlank() }
                 )
+            }
+            settings.optJSONObject("novatv")?.let { novatv ->
+                val store = NovatvConfigStore(context.applicationContext)
+                if (novatv.has("vodEnabled")) store.setVodEnabled(novatv.optBoolean("vodEnabled", true))
+                if (novatv.has("tvEnabled")) store.setTvEnabled(novatv.optBoolean("tvEnabled", true))
+                novatv.optJSONObject("connectors")?.let { connectors ->
+                    for (id in connectors.keys()) {
+                        store.setConnectorEnabled(id, connectors.optBoolean(id, true))
+                    }
+                }
             }
         }
 
