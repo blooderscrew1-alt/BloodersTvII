@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.nativeplayer.NativeHlsResolver
+import com.example.data.player.PlaybackTuning
 import com.example.data.tmdbembed.TmdbEmbedConfigStore
 import com.example.data.tmdbembed.TmdbEmbedSource
 import com.example.player.NativeHlsActivity
@@ -181,7 +182,11 @@ fun TmdbEmbedDetailScreen(
             val directReferer = source.baseUrl + "/"
             scope.launch {
                 val direct = withContext(Dispatchers.IO) {
-                    NativeHlsResolver.resolveTmdbEmbed(embedUrl, directReferer)
+                    NativeHlsResolver.resolveTmdbEmbed(
+                        embedUrl,
+                        directReferer,
+                        PlaybackTuning.videoLimits(context.applicationContext)
+                    )
                 }
                 if (direct != null) {
                     context.startActivity(

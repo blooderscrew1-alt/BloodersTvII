@@ -1,6 +1,7 @@
 package com.example.data.nativeplayer
 
 import com.example.data.network.HttpClients
+import com.example.data.player.PlaybackTuning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
@@ -52,16 +53,19 @@ object NativeHlsResolver {
             host.endsWith("vimeus.net")
     }
 
-    suspend fun resolve(pageUrl: String): String? = withContext(Dispatchers.IO) {
+    suspend fun resolve(
+        pageUrl: String,
+        limits: PlaybackTuning.VideoLimits? = null
+    ): String? = withContext(Dispatchers.IO) {
         try {
             val html = get(pageUrl, pageUrl) ?: return@withContext null
             val host = hostOf(pageUrl)
             when {
                 host.endsWith("vimeus.com") || host.endsWith("vimeus.net") ->
-                    resolveVimeusFromHtml(html, pageUrl)
+                    resolveVimeusFromHtml(html, pageUrl, limits)
                 host.endsWith("tukiplay.com") ->
-                    resolveTukiFromHtml(html, pageUrl)
-                else -> resolveFromHtml(html, pageUrl, pageUrl)
+                    resolveTukiFromHtml(html, pageUrl, limits)
+                else -> resolveFromHtml(html, pageUrl, pageUrl, limits)
             }
         } catch (_: Throwable) {
             null
@@ -76,17 +80,19 @@ object NativeHlsResolver {
      */
     suspend fun resolveTmdbEmbed(
         pageUrl: String,
-        referer: String
+        referer: String,
+        limits: PlaybackTuning.VideoLimits? = null
     ): DirectStream? = withContext(Dispatchers.IO) {
         try {
             val html = get(pageUrl, referer) ?: return@withContext null
             val host = hostOf(pageUrl)
             val stream = when {
                 host.endsWith("tukiplay.com") ->
-                    resolveTukiFromHtml(html, pageUrl) ?: resolveFromHtml(html, pageUrl, referer)
+                    resolveTukiFromHtml(html, pageUrl, limits)
+                        ?: resolveFromHtml(html, pageUrl, referer, limits)
                 host.endsWith("vimeus.com") || host.endsWith("vimeus.net") ->
-                    resolveVimeusFromHtml(html, pageUrl)
-                else -> resolveFromHtml(html, pageUrl, referer)
+                    resolveVimeusFromHtml(html, pageUrl, limits)
+                else -> resolveFromHtml(html, pageUrl, referer, limits)
             }
             stream?.let { DirectStream(it, referer, UA) }
         } catch (_: Throwable) {
@@ -96,13 +102,21 @@ object NativeHlsResolver {
 
     /**
      * Extracts a playable HLS URL from an embed page, a JSON config, or a
-     * master playlist. Master playlists are reduced to their best variant.
+     * master playlist. When [limits] is supplied the highest variant that fits
+     * the device is selected (for example 1080p on a TV box without a 4K
+     * decoder); if every variant exceeds the limits the least demanding one is
+     * used so playback still starts. With `null` limits the old "highest
+     * bandwidth" behavior is kept for backwards compatibility.
      */
-    fun extractBestVariantFromText(payload: String, baseUrl: String): String? {
+    fun extractBestVariantFromText(
+        payload: String,
+        baseUrl: String,
+        limits: PlaybackTuning.VideoLimits? = null
+    ): String? {
         if (payload.isBlank()) return null
         val text = normalizeText(payload)
         if (text.contains("#EXT-X-STREAM-INF", true) || text.contains("#EXTM3U", true)) {
-            parseMasterPlaylist(text, baseUrl)?.let { return it }
+            parseMasterPlaylist(text, baseUrl, limits)?.let { return it }
         }
         val candidates = mutableListOf<String>()
         M3U8_URL.findAll(text).forEach { candidates += normalizeUrl(it.value) }
@@ -115,14 +129,19 @@ object NativeHlsResolver {
             .firstOrNull()
     }
 
-    private fun resolveFromHtml(html: String, baseUrl: String, referer: String): String? {
+    private fun resolveFromHtml(
+        html: String,
+        baseUrl: String,
+        referer: String,
+        limits: PlaybackTuning.VideoLimits?
+    ): String? {
         val text = normalizeText(html)
-        extractBestVariantFromText(text, baseUrl)?.let { return it }
+        extractBestVariantFromText(text, baseUrl, limits)?.let { return it }
         // Some providers return an intermediate player page that renders the
         // stream config only after a second request.
         for (url in intermediateUrls(text, baseUrl)) {
             val child = get(url, referer) ?: continue
-            extractBestVariantFromText(child, url)?.let { return it }
+            extractBestVariantFromText(child, url, limits)?.let { return it }
         }
         return null
     }
@@ -147,9 +166,13 @@ object NativeHlsResolver {
             .toList()
     }
 
-    private fun resolveTukiFromHtml(html: String, pageUrl: String): String? {
+    private fun resolveTukiFromHtml(
+        html: String,
+        pageUrl: String,
+        limits: PlaybackTuning.VideoLimits?
+    ): String? {
         val text = normalizeText(html)
-        extractBestVariantFromText(text, pageUrl)?.let { return it }
+        extractBestVariantFromText(text, pageUrl, limits)?.let { return it }
         val configJson = PELIX_CONFIG.find(text)?.groupValues?.getOrNull(1)
             ?: return null
         val config = runCatching { JSONObject(configJson) }.getOrNull() ?: return null
@@ -168,7 +191,7 @@ object NativeHlsResolver {
         return if (playerConfig != null) {
             extractPlayable(playerConfig)
         } else {
-            legacyTukiFallback(html, config, pageUrl)
+            legacyTukiFallback(html, config, pageUrl, limits)
         }
     }
 
@@ -301,7 +324,12 @@ object NativeHlsResolver {
         return stream.takeIf { it.startsWith("http", true) } ?: cdn.takeIf { it.startsWith("http", true) }
     }
 
-    private fun legacyTukiFallback(html: String, config: JSONObject, pageUrl: String): String? {
+    private fun legacyTukiFallback(
+        html: String,
+        config: JSONObject,
+        pageUrl: String,
+        limits: PlaybackTuning.VideoLimits?
+    ): String? {
         val playUrls = mutableListOf<String>()
         val langs = config.optJSONObject("langs") ?: config
         val keys = langs.keys()
@@ -313,7 +341,7 @@ object NativeHlsResolver {
             val url = resolveUrl(raw, pageUrl)
             if (!url.startsWith("http", true) || url.equals(pageUrl, true)) continue
             val child = get(url, pageUrl) ?: continue
-            extractBestVariantFromText(child, url)?.let { return it }
+            extractBestVariantFromText(child, url, limits)?.let { return it }
         }
         return null
     }
@@ -337,12 +365,16 @@ object NativeHlsResolver {
         }
     }
 
-    private fun resolveVimeusFromHtml(html: String, pageUrl: String): String? {
+    private fun resolveVimeusFromHtml(
+        html: String,
+        pageUrl: String,
+        limits: PlaybackTuning.VideoLimits?
+    ): String? {
         val text = normalizeText(html)
-        extractBestVariantFromText(text, pageUrl)?.let { return it }
+        extractBestVariantFromText(text, pageUrl, limits)?.let { return it }
         val unpacked = unpackPacker(text)
         if (unpacked != null) {
-            extractBestVariantFromText(unpacked, pageUrl)?.let { return it }
+            extractBestVariantFromText(unpacked, pageUrl, limits)?.let { return it }
         }
         val embedCandidates = Regex(
             """(?i)(?:embed_url|embed|url|src)\s*["']?\s*[:=]\s*["']([^"']+)["']"""
@@ -355,24 +387,29 @@ object NativeHlsResolver {
         for (url in embedCandidates) {
             val child = get(url, pageUrl) ?: continue
             val raw = unpackPacker(child) ?: child
-            extractBestVariantFromText(raw, url)?.let { return it }
+            extractBestVariantFromText(raw, url, limits)?.let { return it }
         }
         return null
     }
 
-    private fun parseMasterPlaylist(master: String, baseUrl: String): String? {
+    internal data class Variant(
+        val url: String,
+        val bandwidth: Long,
+        val width: Int,
+        val height: Int
+    )
+
+    internal fun parseVariants(master: String, baseUrl: String): List<Variant> {
         val lines = master.lines().map { it.trim() }
-        var best: String? = null
-        var bestScore = Long.MIN_VALUE
+        val variants = mutableListOf<Variant>()
         for (index in lines.indices) {
             val line = lines[index]
             if (!line.startsWith("#EXT-X-STREAM-INF", true)) continue
             val bandwidth = Regex("""(?i)(?:AVERAGE-)?BANDWIDTH=(\d+)""")
                 .find(line)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: 0L
             val resolution = Regex("""(?i)RESOLUTION=(\d+)x(\d+)""").find(line)
-            val pixels = resolution?.let {
-                (it.groupValues[1].toLongOrNull() ?: 0L) * (it.groupValues[2].toLongOrNull() ?: 0L)
-            } ?: 0L
+            val width = resolution?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+            val height = resolution?.groupValues?.getOrNull(2)?.toIntOrNull() ?: 0
             var next = index + 1
             while (next < lines.size && lines[next].startsWith("#")) next++
             if (next >= lines.size) continue
@@ -380,14 +417,65 @@ object NativeHlsResolver {
             if (raw.isBlank() || raw.startsWith("#")) continue
             val url = resolveUrl(raw, baseUrl)
             if (!url.startsWith("http", true)) continue
-            val score = bandwidth + pixels / 1_000L
-            if (score > bestScore) {
-                bestScore = score
-                best = url
-            }
+            variants.add(Variant(url, bandwidth, width, height))
         }
-        return best
+        return variants
     }
+
+    /**
+     * Device-aware variant choice. A variant fits when its resolution and
+     * bandwidth are within [limits]; unknown values (0) are treated as fitting.
+     */
+    internal fun chooseVariant(
+        variants: List<Variant>,
+        limits: PlaybackTuning.VideoLimits?
+    ): Variant? {
+        if (variants.isEmpty()) return null
+        if (limits == null) {
+            return variants.maxWithOrNull(
+                compareBy<Variant>(
+                    { it.bandwidth + it.width.toLong() * it.height / 1_000L },
+                    { it.bandwidth }
+                )
+            )
+        }
+        fun fits(v: Variant): Boolean {
+            if (v.width > 0 && v.width > limits.maxWidth) return false
+            if (v.height > 0 && v.height > limits.maxHeight) return false
+            if (v.bandwidth > 0 && v.bandwidth > limits.maxBitrate) return false
+            return true
+        }
+        val fitting = variants.filter(::fits)
+        if (fitting.isNotEmpty()) {
+            return fitting.maxWithOrNull(
+                compareBy<Variant>(
+                    { it.bandwidth + it.width.toLong() * it.height / 1_000L },
+                    { it.bandwidth }
+                )
+            )
+        }
+        // Nothing fits (for example a 4K-only master): pick the smallest
+        // resolution first and then the lowest bitrate so the device has the
+        // best chance to decode something.
+        return variants.minWithOrNull(
+            compareBy<Variant>(
+                {
+                    if (it.width > 0 && it.height > 0) {
+                        it.width.toLong() * it.height
+                    } else {
+                        Long.MAX_VALUE
+                    }
+                },
+                { it.bandwidth }
+            )
+        )
+    }
+
+    private fun parseMasterPlaylist(
+        master: String,
+        baseUrl: String,
+        limits: PlaybackTuning.VideoLimits?
+    ): String? = chooseVariant(parseVariants(master, baseUrl), limits)?.url
 
     private fun normalizeText(raw: String): String = raw
         .replace("\\/", "/")

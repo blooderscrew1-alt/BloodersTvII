@@ -1,6 +1,7 @@
 package com.example.data.nativeplayer
 
 import com.example.data.network.HttpClients
+import com.example.data.player.PlaybackTuning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Request
@@ -46,7 +47,10 @@ object UnlimplayResolver {
         return host.endsWith("unlimplay.com") && path.startsWith("/f/embed/")
     }
 
-    suspend fun resolve(pageUrl: String): NativeStream? = withContext(Dispatchers.IO) {
+    suspend fun resolve(
+        pageUrl: String,
+        limits: PlaybackTuning.VideoLimits? = null
+    ): NativeStream? = withContext(Dispatchers.IO) {
         val html = fetchPage(pageUrl) ?: return@withContext null
         val embeds = extractEmbeds(html)
         if (embeds != null) {
@@ -72,7 +76,7 @@ object UnlimplayResolver {
         // Newer Unlimplay pages sometimes inline the player config instead of
         // the legacy EMBEDS object. Use the shared extractor so native mode
         // does not silently fall back to the iframe in that case.
-        NativeHlsResolver.extractBestVariantFromText(html, pageUrl)?.let {
+        NativeHlsResolver.extractBestVariantFromText(html, pageUrl, limits)?.let {
             return@withContext NativeStream(it, REFERER, MOBILE_UA)
         }
         null

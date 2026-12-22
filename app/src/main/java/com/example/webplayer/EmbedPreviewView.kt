@@ -9,6 +9,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -380,6 +381,21 @@ private class EmbedPreviewHolder(
                 if (failed == embedUrl || failed.trimEnd('/') == embedUrl.trimEnd('/')) {
                     onError()
                 }
+            }
+
+            /**
+             * A 4K preview renderer that runs out of memory must not take the
+             * whole app down. Destroy the dead WebView, show the preview error
+             * state and let the caller open the channel in the full player.
+             */
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                if (view !== webView) return true
+                destroy()
+                onError()
+                return true
             }
         }
 

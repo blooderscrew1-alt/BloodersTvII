@@ -24,6 +24,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -113,6 +114,7 @@ import com.example.BuildConfig
 import com.example.extensions.ExtensionEngine
 import com.example.data.nativeplayer.NativeHlsResolver
 import com.example.data.nativeplayer.UnlimplayResolver
+import com.example.data.player.PlaybackTuning
 import com.example.data.tmdbembed.TmdbEmbedConfigStore
 import com.example.data.tmdbembed.TmdbEmbedSource
 import com.example.data.unlimplay.UnlimplayConfigStore
@@ -582,6 +584,7 @@ class PlayerWebActivity : ComponentActivity() {
             isLoading = false
         } else {
             val tmdbSourceForNative = tmdbNativeSource
+            val videoLimits = PlaybackTuning.videoLimits(applicationContext)
             if (tmdbSourceForNative != null) {
                 // FacilitoPlay, MovieMaster and TukiPlay: honour the exact
                 // per-source setting even if playback did not start from the
@@ -593,7 +596,8 @@ class PlayerWebActivity : ComponentActivity() {
                     val direct = withContext(Dispatchers.IO) {
                         NativeHlsResolver.resolveTmdbEmbed(
                             startUrl,
-                            tmdbSourceForNative.baseUrl + "/"
+                            tmdbSourceForNative.baseUrl + "/",
+                            videoLimits
                         )
                     }
                     if (!isFinishing && !isDestroyed) {
@@ -642,7 +646,7 @@ class PlayerWebActivity : ComponentActivity() {
                 lifecycleScope.launch {
                     isLoading = true
                     loadProgress = 5
-                    val native = UnlimplayResolver.resolve(startUrl)
+                    val native = UnlimplayResolver.resolve(startUrl, videoLimits)
                     if (!isFinishing && !isDestroyed) {
                         if (native != null) {
                             startActivity(
@@ -680,7 +684,7 @@ class PlayerWebActivity : ComponentActivity() {
                     (isVimeusHost(startUrl) && !vimeusEmbedMode))
             ) {
                 lifecycleScope.launch {
-                    val nativeUrl = NativeHlsResolver.resolve(startUrl)
+                    val nativeUrl = NativeHlsResolver.resolve(startUrl, videoLimits)
                     if (nativeUrl != null && !isFinishing) {
                         startActivity(
                             Intent(this@PlayerWebActivity, com.example.player.NativeHlsActivity::class.java)
@@ -772,7 +776,10 @@ class PlayerWebActivity : ComponentActivity() {
             } else {
                 "https://unlimplay.com/f/embed/tv/$tmdbId/$season/$episode"
             }
-            UnlimplayResolver.resolve(unlimUrl)
+            UnlimplayResolver.resolve(
+                unlimUrl,
+                PlaybackTuning.videoLimits(applicationContext)
+            )
         }
     }
 
@@ -1701,6 +1708,38 @@ class PlayerWebActivity : ComponentActivity() {
                         "El proveedor respondió $status. Ese canal ya no está publicado; prueba con otro."
                     fallbackVimeusEmbedIfNeeded()
                 }
+            }
+
+            /**
+             * A 4K stream decoded inside WebView can exhaust the renderer
+             * process on low-RAM TV boxes. Returning true prevents Android's
+             * default behavior (killing the whole app) and returns the user to
+             * the catalogue with a clear message instead.
+             */
+            override fun onRenderProcessGone(
+                view: WebView?,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                if (view !== webView) return true
+                Log.e("PlayerWeb", "WebView renderer gone, didCrash=${detail?.didCrash()}")
+                runCatching {
+                    removeCustomFitButton()
+                    customView?.let { custom -> (custom.parent as? ViewGroup)?.removeView(custom) }
+                    customView = null
+                    customViewCallback?.onCustomViewHidden()
+                    customViewCallback = null
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view.destroy()
+                }
+                if (isFinishing || isDestroyed) return true
+                Toast.makeText(
+                    applicationContext,
+                    "El reproductor web se quedó sin memoria. " +
+                        "Vuelve a intentarlo o usa el reproductor nativo.",
+                    Toast.LENGTH_LONG
+                ).show()
+                finish()
+                return true
             }
         }
 

@@ -134,6 +134,10 @@ class SmartPlayerManager(private val context: Context) {
     private var currentBackupIndex: Int = 0
     private var retryAttempts: Int = 0
     private var useAlternateSource: Boolean = false
+    // Decoder safety net for 4K streams: first retry capped to 1080p, then
+    // retry with software decoding so a weak/faulty codec never closes the app.
+    private var forceFullHdTier: Boolean = false
+    private var preferSoftwareDecoder: Boolean = false
 
     fun isAmbilightFixEnabled(): Boolean =
         context.getSharedPreferences("blooders_tv_prefs", Context.MODE_PRIVATE)
@@ -199,13 +203,22 @@ class SmartPlayerManager(private val context: Context) {
 
         // Hardware decoders first and decoder fallback on: a device that fails
         // its preferred HEVC decoder can retry another one instead of freezing
-        // the picture (typical on cheap 4K boxes).
+        // the picture (typical on cheap 4K boxes). If the decoder still fails,
+        // preferSoftwareDecoder retries the software pipeline and
+        // forceFullHdTier caps adaptive streams to 1080p.
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
-            .setMediaCodecSelector(PlaybackTuning.codecSelector())
+            .setMediaCodecSelector(
+                PlaybackTuning.codecSelector(preferSoftware = preferSoftwareDecoder)
+            )
+        val limits = if (forceFullHdTier) {
+            PlaybackTuning.fullHdLimits()
+        } else {
+            PlaybackTuning.videoLimits(context)
+        }
 
         exoPlayer = ExoPlayer.Builder(context, renderersFactory)
-            .setTrackSelector(PlaybackTuning.trackSelector(context))
+            .setTrackSelector(PlaybackTuning.trackSelector(context, limits))
             .setLoadControl(loadControl)
             // Match the panel refresh rate to the content (24/25/50/60 fps)
             // only when the switch is seamless. Without this a 24 fps movie is
@@ -348,8 +361,8 @@ class SmartPlayerManager(private val context: Context) {
 
     private fun attachCurrentMedia(positionMs: Long, autoPlay: Boolean) {
         val url = currentStreamUrl ?: return
-        val player = getPlayer()
         try {
+            val player = getPlayer()
             player.setMediaSource(createMediaSource(url, useAlternateSource), positionMs)
             player.prepare()
             player.playWhenReady = autoPlay
@@ -380,6 +393,8 @@ class SmartPlayerManager(private val context: Context) {
         currentStartPositionMs = startPositionMs.coerceAtLeast(0L)
         retryAttempts = 0
         useAlternateSource = false
+        forceFullHdTier = false
+        preferSoftwareDecoder = false
         externalLaunchedForUrl = null
         _mp2Audio.value = false
         _errorMessage.value = null
@@ -395,6 +410,34 @@ class SmartPlayerManager(private val context: Context) {
         _isPlaying.value = false
         val detail = error.localizedMessage?.takeIf { it.isNotBlank() }
             ?: "Error de fuente"
+
+        val playedOrStart = {
+            val played = player.currentPosition
+            val duration = player.duration
+            if (played > 0L && duration > 0L) {
+                played.coerceAtMost((duration - 1_000L).coerceAtLeast(0L))
+            } else {
+                currentStartPositionMs
+            }
+        }
+
+        // A 4K hardware decoder that cannot handle the stream (10-bit/HDR,
+        // unsupported profile...) would otherwise fail on every retry. Step
+        // down to 1080p first and then to software decoding.
+        if (PlaybackTuning.isDecoderError(error)) {
+            if (!forceFullHdTier && PlaybackTuning.videoLimits(context).fourKCapable) {
+                forceFullHdTier = true
+                _errorMessage.value = "Ajustando la reproducción a 1080p..."
+                recreatePlayerAt(playedOrStart())
+                return
+            }
+            if (!preferSoftwareDecoder) {
+                preferSoftwareDecoder = true
+                _errorMessage.value = "Usando decodificador por software..."
+                recreatePlayerAt(playedOrStart())
+                return
+            }
+        }
 
         // Mirror CDNs handed out by the connector (NovaTV/Magis issue one signed
         // token per CDN): walk them before retrying the failed URL. The first
@@ -525,9 +568,21 @@ class SmartPlayerManager(private val context: Context) {
     fun releasePlayer() {
         progressJob?.cancel()
         progressJob = null
-        exoPlayer?.release()
+        runCatching { exoPlayer?.release() }
         exoPlayer = null
         _isPlaying.value = false
         _isBuffering.value = false
+    }
+
+    /** Rebuilds the player keeping the decoder fallback flags and position. */
+    private fun recreatePlayerAt(positionMs: Long) {
+        val alternate = useAlternateSource
+        progressJob?.cancel()
+        progressJob = null
+        runCatching { exoPlayer?.release() }
+        exoPlayer = null
+        currentStartPositionMs = positionMs.coerceAtLeast(0L)
+        useAlternateSource = alternate
+        attachCurrentMedia(currentStartPositionMs, autoPlay = true)
     }
 }

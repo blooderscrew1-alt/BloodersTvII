@@ -18,16 +18,19 @@ import android.widget.Toast
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.model.VideoFitMode
 import com.example.data.player.ExternalPlayerManager
+import com.example.data.player.PlaybackTuning
 import com.example.ui.components.shareVideoLink
 import kotlin.math.abs
 
@@ -51,6 +54,13 @@ class NativeHlsActivity : Activity() {
     private var resumePositionMs = 0L
     private var retryAttempts = 0
     private var useAlternateHeaders = false
+    // 4K safety net: if the hardware decoder rejects the stream, first cap the
+    // track selection to 1080p and then fall back to software decoding instead
+    // of letting the codec failure close the app.
+    private var reducedQuality = false
+    private var forceSoftwareDecoder = false
+    private var errorLabel: TextView? = null
+    private val baseLimits by lazy { PlaybackTuning.videoLimits(applicationContext) }
     // Remote-control media buttons arrive through the active media session,
     // not through dispatchKeyEvent, so this keeps the hardware keys working.
     private var mediaSession: android.media.session.MediaSession? = null
@@ -206,6 +216,24 @@ class NativeHlsActivity : Activity() {
                 Gravity.TOP or Gravity.END
             ).apply { topMargin = 10; rightMargin = 146 }
         )
+
+        val label = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setBackgroundColor(0x99000000.toInt())
+            setPadding(28, 18, 28, 18)
+            visibility = View.GONE
+        }
+        errorLabel = label
+        root.addView(
+            label,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.CENTER
+            ).apply { leftMargin = 32; rightMargin = 32 }
+        )
         setContentView(root)
 
         playbackUrl = url
@@ -217,15 +245,39 @@ class NativeHlsActivity : Activity() {
     private fun createPlayer(startPositionMs: Long = resumePositionMs) {
         val url = playbackUrl ?: return
         resumePositionMs = startPositionMs.coerceAtLeast(0L)
+        errorLabel?.visibility = View.GONE
         // Smaller buffers than the default keep memory and startup cost low on
         // inexpensive boxes while still surviving short network hiccups.
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(8_000, 20_000, 400, 800)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
-        val exo = ExoPlayer.Builder(this)
-            .setLoadControl(loadControl)
-            .build()
+        val exo = try {
+            // Same device tuning as the IPTV player: hardware decoders first,
+            // decoder fallback enabled, adaptive cap to 1080p on non-4K boxes
+            // and seamless frame-rate matching.
+            val renderersFactory = DefaultRenderersFactory(this)
+                .setEnableDecoderFallback(true)
+                .setMediaCodecSelector(
+                    PlaybackTuning.codecSelector(preferSoftware = forceSoftwareDecoder)
+                )
+            val limits = if (reducedQuality) {
+                PlaybackTuning.fullHdLimits()
+            } else {
+                baseLimits
+            }
+            ExoPlayer.Builder(this, renderersFactory)
+                .setTrackSelector(PlaybackTuning.trackSelector(this, limits))
+                .setLoadControl(loadControl)
+                .setVideoChangeFrameRateStrategy(
+                    C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                )
+                .build()
+        } catch (error: Throwable) {
+            showError("No se pudo iniciar el reproductor: " +
+                (error.localizedMessage ?: "error desconocido"))
+            return
+        }
         player = exo
         playerView?.player = exo
         applyVideoFit()
@@ -269,21 +321,41 @@ class NativeHlsActivity : Activity() {
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
                 if (player !== exo) return
                 android.util.Log.e("NativeHls", "error", error)
+                val position = exo.currentPosition.coerceAtLeast(0L)
+                if (PlaybackTuning.isDecoderError(error)) {
+                    // A box that advertises 4K can still fail on a 10-bit/HDR
+                    // stream. Step down to 1080p first, then to software.
+                    if (!reducedQuality && baseLimits.fourKCapable) {
+                        reducedQuality = true
+                        Toast.makeText(
+                            this@NativeHlsActivity,
+                            "Ajustando la reproducción a 1080p...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        recreatePlayer(position)
+                        return
+                    }
+                    if (!forceSoftwareDecoder) {
+                        forceSoftwareDecoder = true
+                        Toast.makeText(
+                            this@NativeHlsActivity,
+                            "Usando decodificador por software...",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        recreatePlayer(position)
+                        return
+                    }
+                }
                 if (retryAttempts >= 2) {
-                    Toast.makeText(
-                        this@NativeHlsActivity,
-                        "Error de fuente. Usa «Otra app» si continúa.",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    showError(
+                        "No se pudo reproducir este contenido. " +
+                            "Usa «Otra app» si continúa."
+                    )
                     return
                 }
                 retryAttempts++
                 useAlternateHeaders = !useAlternateHeaders
-                val position = exo.currentPosition
-                playerView?.player = null
-                exo.release()
-                player = null
-                createPlayer(position)
+                recreatePlayer(position)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -295,8 +367,26 @@ class NativeHlsActivity : Activity() {
                 applyVideoFit()
             }
         })
-        exo.prepare()
-        exo.playWhenReady = true
+        try {
+            exo.prepare()
+            exo.playWhenReady = true
+        } catch (error: Throwable) {
+            showError("No se pudo preparar la fuente: " +
+                (error.localizedMessage ?: "error desconocido"))
+        }
+    }
+
+    private fun recreatePlayer(positionMs: Long) {
+        playerView?.player = null
+        runCatching { player?.release() }
+        player = null
+        createPlayer(positionMs)
+    }
+
+    private fun showError(message: String) {
+        errorLabel?.text = message
+        errorLabel?.visibility = View.VISIBLE
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     private fun applyVideoFit() {
@@ -476,18 +566,19 @@ class NativeHlsActivity : Activity() {
     override fun onStop() {
         // Release the decoder and its buffers while backgrounded: on a low-RAM
         // device this avoids keeping a full video pipeline alive for minutes.
-        resumePositionMs = player?.currentPosition ?: resumePositionMs
+        resumePositionMs = runCatching { player?.currentPosition }.getOrNull()
+            ?: resumePositionMs
         playerView?.player = null
-        player?.release()
+        runCatching { player?.release() }
         player = null
         mediaSession?.isActive = false
         super.onStop()
     }
 
     override fun onDestroy() {
-        mediaSession?.release()
+        runCatching { mediaSession?.release() }
         mediaSession = null
-        player?.release()
+        runCatching { player?.release() }
         player = null
         super.onDestroy()
     }

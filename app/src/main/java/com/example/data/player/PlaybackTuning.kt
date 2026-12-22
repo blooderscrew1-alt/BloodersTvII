@@ -8,6 +8,7 @@ import android.media.MediaCodecList
 import android.media.MediaFormat
 import android.os.Build
 import androidx.annotation.OptIn
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -46,9 +47,11 @@ object PlaybackTuning {
     private const val UHD_WIDTH = 3840
     private const val UHD_HEIGHT = 2160
 
-    /** HEVC is the codec used by nearly every 4K IPTV panel. */
+    /** HEVC, AV1 and VP9 are the codecs used by 4K streaming panels. */
     private const val MIME_HEVC = "video/hevc"
     private const val MIME_AV1 = "video/av01"
+    private const val MIME_VP9 = "video/x-vnd.on2.vp9"
+    private const val MIME_AVC = "video/avc"
 
     /**
      * Cap used on a 4K-capable box. It is above the usual 4K IPTV bitrate so a
@@ -97,22 +100,27 @@ object PlaybackTuning {
             fourKCapable = true
         )
     } else {
-        VideoLimits(
-            maxWidth = FULL_HD_WIDTH,
-            maxHeight = FULL_HD_HEIGHT,
-            maxBitrate = FULL_HD_MAX_BITRATE,
-            maxFrameRate = 60,
-            fourKCapable = false
-        )
+        fullHdLimits()
     }
+
+    /** Safe 1080p ceiling used when the 4K decoder fails or is unavailable. */
+    fun fullHdLimits(): VideoLimits = VideoLimits(
+        maxWidth = FULL_HD_WIDTH,
+        maxHeight = FULL_HD_HEIGHT,
+        maxBitrate = FULL_HD_MAX_BITRATE,
+        maxFrameRate = 60,
+        fourKCapable = false
+    )
 
     /**
      * Track selector that only allows renditions the device can decode and
      * render. ExoPlayer's default already restricts to the display size, but
      * it does not know whether the SoC really has a 4K HEVC decoder.
      */
-    fun trackSelector(context: Context): DefaultTrackSelector {
-        val limits = videoLimits(context)
+    fun trackSelector(
+        context: Context,
+        limits: VideoLimits = videoLimits(context)
+    ): DefaultTrackSelector {
         val selector = DefaultTrackSelector(context)
         selector.setParameters(
             selector.buildUponParameters()
@@ -134,25 +142,49 @@ object PlaybackTuning {
     /**
      * Hardware decoders first, then the platform default order. Without this
      * some sticks pick a software decoder listed early and drop frames.
+     *
+     * [preferSoftware] is the emergency fallback used when the hardware
+     * decoder rejects a stream: a slow software picture is preferable to the
+     * player closing or staying on a black screen.
      */
-    fun codecSelector(): MediaCodecSelector = MediaCodecSelector { mimeType, secure, tunneling ->
-        MediaCodecSelector.DEFAULT
-            .getDecoderInfos(mimeType, secure, tunneling)
-            .sortedWith(
-                compareBy(
-                    { if (it.hardwareAccelerated) 0 else 1 },
-                    { it.name }
+    fun codecSelector(preferSoftware: Boolean = false): MediaCodecSelector =
+        MediaCodecSelector { mimeType, secure, tunneling ->
+            MediaCodecSelector.DEFAULT
+                .getDecoderInfos(mimeType, secure, tunneling)
+                .sortedWith(
+                    compareBy(
+                        {
+                            val software = !it.hardwareAccelerated
+                            if (preferSoftware) {
+                                if (software) 0 else 1
+                            } else {
+                                if (software) 1 else 0
+                            }
+                        },
+                        { it.name }
+                    )
                 )
-            )
+        }
+
+    /** True when a playback failure comes from the video decoder/codec itself. */
+    fun isDecoderError(error: PlaybackException): Boolean = when (error.errorCode) {
+        PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_FAILED,
+        PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+        PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> true
+        else -> false
     }
 
     /**
-     * True when the device exposes a hardware decoder that can handle 4K HEVC
-     * (or AV1) at 30 fps, which is the baseline for IPTV 4K panels.
+     * True when the device exposes a hardware decoder that can handle 4K H.264,
+     * HEVC, AV1 or VP9 at 30 fps, the baseline for streaming 4K panels.
      */
     fun supports4kDecoder(): Boolean =
         hasHardwareDecoder(MIME_HEVC, UHD_WIDTH, UHD_HEIGHT, 30) ||
-            hasHardwareDecoder(MIME_AV1, UHD_WIDTH, UHD_HEIGHT, 30)
+            hasHardwareDecoder(MIME_AV1, UHD_WIDTH, UHD_HEIGHT, 30) ||
+            hasHardwareDecoder(MIME_VP9, UHD_WIDTH, UHD_HEIGHT, 30) ||
+            hasHardwareDecoder(MIME_AVC, UHD_WIDTH, UHD_HEIGHT, 30)
 
     private fun hasHardwareDecoder(
         mimeType: String,
