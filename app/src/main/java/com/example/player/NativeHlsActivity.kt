@@ -1,13 +1,19 @@
 package com.example.player
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.AlertDialog
+import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -20,18 +26,29 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.common.VideoSize
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.model.VideoFitMode
+import com.example.data.nativeplayer.NativeHlsResolver
+import com.example.data.nativeplayer.NativeStreamCandidate
+import com.example.data.nativeplayer.UnlimplayResolver
+import com.example.data.network.HttpClients
 import com.example.data.player.ExternalPlayerManager
 import com.example.data.player.PlaybackTuning
 import com.example.ui.components.shareVideoLink
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 
 /**
@@ -51,16 +68,54 @@ class NativeHlsActivity : Activity() {
     private var playbackUrl: String? = null
     private var playbackReferer: String = "https://vimeos.net/"
     private var playbackUserAgent: String = ""
+    // Ordered server/link list resolved by the provider (language + quality
+    // priority). When the current link fails and header retries do not help,
+    // the player moves to the next candidate at the same position.
+    private var candidates: List<NativeStreamCandidate> = emptyList()
+    private var candidateIndex = 0
     private var resumePositionMs = 0L
     private var retryAttempts = 0
     private var useAlternateHeaders = false
+    // Fresh-link recovery: provider tokens can expire after several minutes of
+    // playback. When every candidate is exhausted, re-resolve the original
+    // provider page once or twice and continue at the same position.
+    private var refreshPage = ""
+    private var refreshReferer = ""
+    private var refreshMode = ""
+    private var refreshAttempts = 0
+    private var refreshing = false
+    private val refreshScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    // Stall watchdog: detects a player stuck in BUFFERING with no error event
+    // (dead TCP connection, overloaded decoder...) that would otherwise leave
+    // the spinner on screen forever.
+    private val watchdogHandler = Handler(Looper.getMainLooper())
+    private var bufferingSince = 0L
+    private var frozenSince = 0L
+    private var lastStallRecoveryAt = 0L
+    private var lastWatchPosition = -1L
+    private var lastWatchState = -1
+    private var readySince = 0L
+    private val watchdogRunnable = object : Runnable {
+        override fun run() {
+            watchdogHandler.postDelayed(this, WATCHDOG_INTERVAL_MS)
+            checkPlaybackHealth()
+        }
+    }
     // 4K safety net: if the hardware decoder rejects the stream, first cap the
     // track selection to 1080p and then fall back to software decoding instead
     // of letting the codec failure close the app.
     private var reducedQuality = false
     private var forceSoftwareDecoder = false
+    // Detected from the stream tracks; 4K is never retried with software.
+    private var currentVideoIs4k = false
     private var errorLabel: TextView? = null
-    private val baseLimits by lazy { PlaybackTuning.videoLimits(applicationContext) }
+    // Title and top-right buttons: shown on any physical key/touch, hidden
+    // automatically after a few seconds of inactivity so they never cover the
+    // video (same behavior as the ExoPlayer controller).
+    private val overlayViews = mutableListOf<View>()
+    private val overlayHandler = Handler(Looper.getMainLooper())
+    private val hideOverlayRunnable = Runnable { hideOverlay() }
+    private val baseLimits by lazy { PlaybackTuning.nativePlayerLimits(applicationContext) }
     // Remote-control media buttons arrive through the active media session,
     // not through dispatchKeyEvent, so this keeps the hardware keys working.
     private var mediaSession: android.media.session.MediaSession? = null
@@ -78,17 +133,16 @@ class NativeHlsActivity : Activity() {
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         }
 
-        val url = intent.getStringExtra(EXTRA_URL).orEmpty()
+        candidates = candidatesFromIntent()
+        refreshPage = intent.getStringExtra(EXTRA_REFRESH_PAGE).orEmpty()
+        refreshReferer = intent.getStringExtra(EXTRA_REFRESH_REFERER).orEmpty()
+        refreshMode = intent.getStringExtra(EXTRA_REFRESH_MODE).orEmpty()
+        val url = candidates.firstOrNull()?.url.orEmpty()
         val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
-        val referer = intent.getStringExtra(EXTRA_REFERER)
-            .orEmpty()
+        val referer = candidates.firstOrNull()?.referer.orEmpty()
             .ifBlank { "https://vimeos.net/" }
-        val userAgent = intent.getStringExtra(EXTRA_USER_AGENT)
-            .orEmpty()
-            .ifBlank {
-                "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 " +
-                    "(KHTML, like Gecko) Chrome/66.0.3359.158 Mobile Safari/537.36"
-            }
+        val userAgent = candidates.firstOrNull()?.userAgent.orEmpty()
+            .ifBlank { DEFAULT_UA }
         if (url.isBlank()) {
             finish()
             return
@@ -125,6 +179,7 @@ class NativeHlsActivity : Activity() {
                 setShadowLayer(6f, 0f, 2f, Color.BLACK)
                 setPadding(28, 22, 28, 12)
             }
+            overlayViews += label
             root.addView(
                 label,
                 FrameLayout.LayoutParams(
@@ -143,7 +198,7 @@ class NativeHlsActivity : Activity() {
             isFocusable = true
             isFocusableInTouchMode = true
             setPadding(18, 18, 18, 18)
-            setOnClickListener { showShareDialog(url, title.ifBlank { "Video" }) }
+            setOnClickListener { showShareDialog(playbackUrl.orEmpty(), title.ifBlank { "Video" }) }
             setOnFocusChangeListener { view, focused ->
                 view.setBackgroundColor(if (focused) 0x33CCFF00 else Color.TRANSPARENT)
                 view.scaleX = if (focused) 1.12f else 1f
@@ -158,6 +213,7 @@ class NativeHlsActivity : Activity() {
                 Gravity.TOP or Gravity.END
             ).apply { topMargin = 10; rightMargin = 18 }
         )
+        overlayViews += shareButton
 
         val fitButton = ImageButton(this).apply {
             setImageResource(android.R.drawable.ic_menu_crop)
@@ -184,6 +240,7 @@ class NativeHlsActivity : Activity() {
                 Gravity.TOP or Gravity.END
             ).apply { topMargin = 10; rightMargin = 82 }
         )
+        overlayViews += fitButton
 
         val externalButton = ImageButton(this).apply {
             setImageResource(android.R.drawable.ic_menu_view)
@@ -197,7 +254,7 @@ class NativeHlsActivity : Activity() {
                 player?.pause()
                 ExternalPlayerManager.open(
                     this@NativeHlsActivity,
-                    url,
+                    playbackUrl.orEmpty(),
                     title.ifBlank { "Video" },
                     manual = true
                 )
@@ -216,6 +273,7 @@ class NativeHlsActivity : Activity() {
                 Gravity.TOP or Gravity.END
             ).apply { topMargin = 10; rightMargin = 146 }
         )
+        overlayViews += externalButton
 
         val label = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -235,6 +293,7 @@ class NativeHlsActivity : Activity() {
             ).apply { leftMargin = 32; rightMargin = 32 }
         )
         setContentView(root)
+        showOverlay()
 
         playbackUrl = url
         playbackReferer = referer
@@ -246,10 +305,19 @@ class NativeHlsActivity : Activity() {
         val url = playbackUrl ?: return
         resumePositionMs = startPositionMs.coerceAtLeast(0L)
         errorLabel?.visibility = View.GONE
-        // Smaller buffers than the default keep memory and startup cost low on
-        // inexpensive boxes while still surviving short network hiccups.
+        // Bigger buffers than before: a 20 s ceiling ran out during any short
+        // CDN hiccup and left the player reopening/stalling. Low-RAM boxes keep
+        // a smaller window so ExoPlayer does not exhaust memory.
+        val lowRam = (getSystemService(ACTIVITY_SERVICE) as? ActivityManager)
+            ?.isLowRamDevice == true
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(8_000, 20_000, 400, 800)
+            .setBufferDurationsMs(
+                if (lowRam) 8_000 else 15_000,
+                if (lowRam) 25_000 else 45_000,
+                1_200,
+                3_000
+            )
+            .setBackBuffer(if (lowRam) 8_000 else 15_000, true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val exo = try {
@@ -267,7 +335,18 @@ class NativeHlsActivity : Activity() {
                 baseLimits
             }
             ExoPlayer.Builder(this, renderersFactory)
-                .setTrackSelector(PlaybackTuning.trackSelector(this, limits))
+                // Fixed variants are single-rendition playlists, so allowing
+                // adaptive switching is a no-op for them. Adaptive masters
+                // (e.g. separate-audio HLS) need it to lower the resolution
+                // when the connection cannot sustain the top rendition instead
+                // of staying stuck buffering.
+                .setTrackSelector(
+                    PlaybackTuning.trackSelector(
+                        this,
+                        limits,
+                        allowVideoAdaptation = true
+                    )
+                )
                 .setLoadControl(loadControl)
                 .setVideoChangeFrameRateStrategy(
                     C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
@@ -282,23 +361,27 @@ class NativeHlsActivity : Activity() {
         playerView?.player = exo
         applyVideoFit()
 
+        val candidate = candidates.getOrNull(candidateIndex)
+        val candidateReferer = candidate?.referer?.ifBlank { playbackReferer } ?: playbackReferer
+        val candidateUserAgent = candidate?.userAgent?.ifBlank { playbackUserAgent } ?: playbackUserAgent
         val host = runCatching { android.net.Uri.parse(url).host }.getOrNull()
         val effectiveUserAgent = if (useAlternateHeaders) {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
         } else {
-            playbackUserAgent
+            candidateUserAgent
         }
         val effectiveReferer = if (useAlternateHeaders && !host.isNullOrBlank()) {
             "https://$host/"
         } else {
-            playbackReferer
+            candidateReferer
         }
-        val http = DefaultHttpDataSource.Factory()
+        // OkHttp instead of DefaultHttpDataSource: reuses connections, retries
+        // idempotent GETs and resolves IPv4 first (the shared API tuning),
+        // which stops the silent network stalls seen after a few minutes on
+        // TV boxes with broken IPv6 routes.
+        val http = OkHttpDataSource.Factory(HttpClients.stream)
             .setUserAgent(effectiveUserAgent)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(if (useAlternateHeaders) 15_000 else 10_000)
-            .setReadTimeoutMs(if (useAlternateHeaders) 20_000 else 15_000)
             .setDefaultRequestProperties(
                 mapOf(
                     "Referer" to effectiveReferer,
@@ -308,13 +391,24 @@ class NativeHlsActivity : Activity() {
             )
         val source = HlsMediaSource.Factory(http)
             .setAllowChunklessPreparation(true)
+            // Retry transient segment/playlist failures a few times with
+            // backoff before surfacing an error to the activity.
+            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(5))
             .createMediaSource(MediaItem.fromUri(url))
         exo.setMediaSource(source, resumePositionMs)
+        bufferingSince = 0L
+        readySince = 0L
+        lastWatchPosition = -1L
+        lastWatchState = -1
         exo.addListener(object : androidx.media3.common.Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == androidx.media3.common.Player.STATE_READY) {
-                    retryAttempts = 0
-                    useAlternateHeaders = false
+                    // Do not clear retryAttempts here: a stream that becomes
+                    // READY and stalls again two seconds later would loop
+                    // forever. The watchdog clears them after sustained
+                    // healthy playback.
+                    readySince = SystemClock.elapsedRealtime()
+                    bufferingSince = 0L
                 }
             }
 
@@ -323,19 +417,12 @@ class NativeHlsActivity : Activity() {
                 android.util.Log.e("NativeHls", "error", error)
                 val position = exo.currentPosition.coerceAtLeast(0L)
                 if (PlaybackTuning.isDecoderError(error)) {
-                    // A box that advertises 4K can still fail on a 10-bit/HDR
-                    // stream. Step down to 1080p first, then to software.
-                    if (!reducedQuality && baseLimits.fourKCapable) {
-                        reducedQuality = true
-                        Toast.makeText(
-                            this@NativeHlsActivity,
-                            "Ajustando la reproducción a 1080p...",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        recreatePlayer(position)
-                        return
-                    }
-                    if (!forceSoftwareDecoder) {
+                    // Every native stream starts at its highest offered quality.
+                    // If the hardware cannot decode it (10-bit/HDR, 4K on a
+                    // weak box...), step down to 1080p and to the next lower
+                    // rendition first, then to software.
+                    if (stepDownForDecoderError(position)) return
+                    if (!forceSoftwareDecoder && !currentVideoIs4k) {
                         forceSoftwareDecoder = true
                         Toast.makeText(
                             this@NativeHlsActivity,
@@ -346,16 +433,17 @@ class NativeHlsActivity : Activity() {
                         return
                     }
                 }
-                if (retryAttempts >= 2) {
-                    showError(
-                        "No se pudo reproducir este contenido. " +
-                            "Usa «Otra app» si continúa."
-                    )
-                    return
+                handleTransportFailure(position)
+            }
+
+            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
+                currentVideoIs4k = tracks.groups.any { group ->
+                    group.type == androidx.media3.common.C.TRACK_TYPE_VIDEO &&
+                        (0 until group.length).any { index ->
+                            val format = group.getTrackFormat(index)
+                            PlaybackTuning.is4kVideo(format.width, format.height)
+                        }
                 }
-                retryAttempts++
-                useAlternateHeaders = !useAlternateHeaders
-                recreatePlayer(position)
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -374,6 +462,235 @@ class NativeHlsActivity : Activity() {
             showError("No se pudo preparar la fuente: " +
                 (error.localizedMessage ?: "error desconocido"))
         }
+        watchdogHandler.removeCallbacks(watchdogRunnable)
+        watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
+    }
+
+    /**
+     * A decoder error means the current rendition cannot be decoded. When the
+     * current candidate is a fixed rendition of the quality ladder, advances to
+     * the next lower rendition (a fixed variant cannot be lowered by the track
+     * selector itself). Otherwise lowers the selector to 1080p. Returns false
+     * when the quality was already reduced and the caller should try software.
+     */
+    private fun stepDownForDecoderError(positionMs: Long): Boolean {
+        val current = candidates.getOrNull(candidateIndex)
+        val nextIndex = candidateIndex + 1
+        // While walking the fixed quality ladder, always move to the next lower
+        // rendition on a decode failure: the selector cannot lower a fixed URL.
+        if (current?.label == NativeHlsResolver.LABEL_QUALITY &&
+            nextIndex < candidates.size
+        ) {
+            reducedQuality = true
+            candidateIndex = nextIndex
+            playbackUrl = candidates[nextIndex].url
+            retryAttempts = 0
+            useAlternateHeaders = false
+            Toast.makeText(
+                this@NativeHlsActivity,
+                "Ajustando la reproducción a 1080p...",
+                Toast.LENGTH_SHORT
+            ).show()
+            recreatePlayer(positionMs)
+            return true
+        }
+        if (reducedQuality) return false
+        reducedQuality = true
+        Toast.makeText(
+            this@NativeHlsActivity,
+            "Ajustando la reproducción a 1080p...",
+            Toast.LENGTH_SHORT
+        ).show()
+        recreatePlayer(positionMs)
+        return true
+    }
+
+    /**
+     * Network/link failure recovery shared by ExoPlayer errors and the stall
+     * watchdog. Fixed renditions of the quality ladder are abandoned quickly in
+     * favour of the next lower rendition (so a heavy variant the device or
+     * connection cannot sustain never blocks the rest of the ladder). Direct
+     * and master links are retried once with alternate headers before moving
+     * to the next resolved candidate. When every candidate is exhausted the
+     * provider page is re-resolved (expired token).
+     */
+    private fun handleTransportFailure(positionMs: Long) {
+        if (refreshing) return
+        val current = candidates.getOrNull(candidateIndex)
+        if (retryAttempts < 1 && current?.label != NativeHlsResolver.LABEL_QUALITY) {
+            // Try the same direct/master link with alternate headers first.
+            retryAttempts++
+            useAlternateHeaders = true
+            recreatePlayer(positionMs)
+            return
+        }
+        val nextIndex = candidateIndex + 1
+        if (nextIndex < candidates.size) {
+            // Next lower rendition of the same server, the server's master, or
+            // the next resolved server/link, keeping the playback position.
+            candidateIndex = nextIndex
+            playbackUrl = candidates[nextIndex].url
+            retryAttempts = 0
+            useAlternateHeaders = false
+            Toast.makeText(
+                this@NativeHlsActivity,
+                "El enlace falló, probando otro servidor...",
+                Toast.LENGTH_SHORT
+            ).show()
+            recreatePlayer(positionMs)
+            return
+        }
+        if (refreshCandidatesIfPossible(positionMs)) return
+        showError(
+            "No se pudo reproducir este contenido. " +
+                "Usa «Otra app» si continúa."
+        )
+    }
+
+    /**
+     * Re-resolves the original provider page off the main thread and restarts
+     * playback at the same position with the fresh links. Returns false when
+     * there is no page to refresh or the retry budget is exhausted.
+     */
+    private fun refreshCandidatesIfPossible(positionMs: Long): Boolean {
+        val page = refreshPage
+        val mode = refreshMode
+        if (page.isBlank() || mode.isBlank()) return false
+        if (refreshAttempts >= MAX_REFRESH_ATTEMPTS || refreshing) return false
+        refreshAttempts++
+        refreshing = true
+        val limits = baseLimits
+        val referer = refreshReferer
+        Toast.makeText(this, "Renovando enlace...", Toast.LENGTH_SHORT).show()
+        refreshScope.launch {
+            val fresh: List<NativeStreamCandidate> = withContext(Dispatchers.IO) {
+                try {
+                    when (mode) {
+                        REFRESH_TMDB -> NativeHlsResolver.resolveTmdbEmbedAll(page, referer, limits)
+                        REFRESH_UNLIMPLAY -> UnlimplayResolver
+                            .resolveCandidates(page, limits)
+                            .map {
+                                NativeStreamCandidate(
+                                    it.url,
+                                    it.referer,
+                                    it.userAgent,
+                                    it.label
+                                )
+                            }
+                        else -> NativeHlsResolver.resolveAll(page, limits)
+                    }
+                } catch (_: Throwable) {
+                    emptyList()
+                }
+            }
+            refreshing = false
+            if (isFinishing || isDestroyed) return@launch
+            if (fresh.isEmpty()) {
+                showError(
+                    "No se pudo reproducir este contenido. " +
+                        "Usa «Otra app» si continúa."
+                )
+                return@launch
+            }
+            candidates = fresh.filter { it.isPlayable() }.distinctBy { it.url }
+            if (candidates.isEmpty()) {
+                showError(
+                    "No se pudo reproducir este contenido. " +
+                        "Usa «Otra app» si continúa."
+                )
+                return@launch
+            }
+            // If the maximum rendition already failed, resume one step down the
+            // fresh ladder (the next lower variant, or the master when only one
+            // rendition exists) instead of retrying the maximum rendition again.
+            val firstIndex = if (reducedQuality &&
+                candidates.first().label == NativeHlsResolver.LABEL_QUALITY
+            ) {
+                1.coerceAtMost(candidates.lastIndex)
+            } else {
+                0
+            }
+            candidateIndex = firstIndex
+            playbackUrl = candidates.getOrNull(candidateIndex)?.url
+            retryAttempts = 0
+            useAlternateHeaders = false
+            recreatePlayer(positionMs)
+        }
+        return true
+    }
+
+    /**
+     * Runs every few seconds. Clears the retry budget only after sustained
+     * healthy playback, and recovers when the player has been stuck buffering
+     * (or frozen while "playing") for longer than STALL_TIMEOUT_MS without an
+     * error event.
+     */
+    private fun checkPlaybackHealth() {
+        val exo = player ?: return
+        if (refreshing) return
+        // Once the final error is shown there is nothing to recover; avoid
+        // repeating toasts while the failed player still reports BUFFERING.
+        if (errorLabel?.visibility == View.VISIBLE) return
+        val now = SystemClock.elapsedRealtime()
+        val state = exo.playbackState
+        val position = exo.currentPosition.coerceAtLeast(0L)
+        val wantsPlay = exo.playWhenReady
+        when {
+            state == androidx.media3.common.Player.STATE_READY && wantsPlay && exo.isPlaying -> {
+                bufferingSince = 0L
+                if (readySince == 0L) readySince = now
+                val advanced = position != lastWatchPosition
+                if (advanced) {
+                    frozenSince = 0L
+                    if (now - readySince >= HEALTHY_PLAY_MS &&
+                        (retryAttempts > 0 || useAlternateHeaders || refreshAttempts > 0)
+                    ) {
+                        retryAttempts = 0
+                        useAlternateHeaders = false
+                        refreshAttempts = 0
+                    }
+                } else {
+                    if (frozenSince == 0L) {
+                        frozenSince = now
+                    } else if (now - frozenSince >= STALL_TIMEOUT_MS) {
+                        frozenSince = 0L
+                        recoverFromStall(position, now)
+                    }
+                }
+            }
+            state == androidx.media3.common.Player.STATE_BUFFERING && wantsPlay -> {
+                readySince = 0L
+                frozenSince = 0L
+                if (bufferingSince == 0L) {
+                    bufferingSince = now
+                } else if (now - bufferingSince >= STALL_TIMEOUT_MS) {
+                    bufferingSince = 0L
+                    recoverFromStall(position, now)
+                }
+            }
+            else -> {
+                readySince = 0L
+                bufferingSince = 0L
+                frozenSince = 0L
+            }
+        }
+        lastWatchPosition = position
+    }
+
+    private fun recoverFromStall(positionMs: Long, now: Long) {
+        if (refreshing) return
+        if (now - lastStallRecoveryAt < MIN_RECOVERY_INTERVAL_MS) return
+        lastStallRecoveryAt = now
+        android.util.Log.w(
+            "NativeHls",
+            "Stall detected at ${positionMs}ms; recovering (candidate $candidateIndex)"
+        )
+        Toast.makeText(
+            this@NativeHlsActivity,
+            "La reproducción se detuvo, reconectando...",
+            Toast.LENGTH_SHORT
+        ).show()
+        handleTransportFailure(positionMs)
     }
 
     private fun recreatePlayer(positionMs: Long) {
@@ -386,6 +703,7 @@ class NativeHlsActivity : Activity() {
     private fun showError(message: String) {
         errorLabel?.text = message
         errorLabel?.visibility = View.VISIBLE
+        showOverlay(autoHide = false)
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
@@ -429,7 +747,52 @@ class NativeHlsActivity : Activity() {
             .show()
     }
 
+    /** Shows the title/buttons overlay and restarts the inactivity timer. */
+    private fun showOverlay(autoHide: Boolean = true) {
+        overlayHandler.removeCallbacks(hideOverlayRunnable)
+        for (view in overlayViews) {
+            if (view.visibility != View.VISIBLE) {
+                view.animate().cancel()
+                view.alpha = 0f
+                view.visibility = View.VISIBLE
+                view.animate().alpha(1f).setDuration(180).start()
+            }
+        }
+        if (autoHide) {
+            overlayHandler.postDelayed(hideOverlayRunnable, OVERLAY_AUTO_HIDE_MS)
+        }
+    }
+
+    /** Hides the title/buttons overlay after inactivity. */
+    private fun hideOverlay() {
+        overlayHandler.removeCallbacks(hideOverlayRunnable)
+        val focused = currentFocus
+        if (focused != null && overlayViews.any { it === focused }) {
+            focused.clearFocus()
+            playerView?.requestFocus()
+        }
+        for (view in overlayViews) {
+            view.animate().cancel()
+            view.alpha = 0f
+            view.visibility = View.INVISIBLE
+        }
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        // Any tap brings the title/buttons back and restarts the timer. If the
+        // tap lands on a button, the click is still delivered normally below.
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN || ev.actionMasked == MotionEvent.ACTION_UP) {
+            showOverlay()
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Any physical remote key (D-pad, OK, media keys, Back) reveals the
+        // overlay again; it auto-hides after OVERLAY_AUTO_HIDE_MS of silence.
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            showOverlay()
+        }
         if (shareDialog?.isShowing == true) {
             return super.dispatchKeyEvent(event)
         }
@@ -561,11 +924,16 @@ class NativeHlsActivity : Activity() {
         super.onStart()
         mediaSession?.isActive = true
         if (player == null && playbackUrl != null) createPlayer()
+        watchdogHandler.removeCallbacks(watchdogRunnable)
+        watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
+        showOverlay()
     }
 
     override fun onStop() {
         // Release the decoder and its buffers while backgrounded: on a low-RAM
         // device this avoids keeping a full video pipeline alive for minutes.
+        overlayHandler.removeCallbacks(hideOverlayRunnable)
+        watchdogHandler.removeCallbacks(watchdogRunnable)
         resumePositionMs = runCatching { player?.currentPosition }.getOrNull()
             ?: resumePositionMs
         playerView?.player = null
@@ -576,6 +944,9 @@ class NativeHlsActivity : Activity() {
     }
 
     override fun onDestroy() {
+        overlayHandler.removeCallbacks(hideOverlayRunnable)
+        watchdogHandler.removeCallbacks(watchdogRunnable)
+        refreshScope.cancel()
         runCatching { mediaSession?.release() }
         mediaSession = null
         runCatching { player?.release() }
@@ -583,10 +954,77 @@ class NativeHlsActivity : Activity() {
         super.onDestroy()
     }
 
+    @Suppress("DEPRECATION")
+    private fun candidatesFromIntent(): List<NativeStreamCandidate> {
+        val serialized = intent.getSerializableExtra(EXTRA_CANDIDATES)
+        val fromList = (serialized as? List<*>)
+            ?.filterIsInstance<NativeStreamCandidate>()
+            ?.filter { it.isPlayable() }
+            .orEmpty()
+        if (fromList.isNotEmpty()) return fromList
+        val single = intent.getStringExtra(EXTRA_URL).orEmpty()
+        if (single.isBlank()) return emptyList()
+        return listOf(
+            NativeStreamCandidate(
+                url = single,
+                referer = intent.getStringExtra(EXTRA_REFERER).orEmpty()
+                    .ifBlank { "https://vimeos.net/" },
+                userAgent = intent.getStringExtra(EXTRA_USER_AGENT).orEmpty()
+                    .ifBlank { DEFAULT_UA }
+            )
+        )
+    }
+
     companion object {
         const val EXTRA_URL = "extra_url"
         const val EXTRA_TITLE = "extra_title"
         const val EXTRA_REFERER = "extra_referer"
         const val EXTRA_USER_AGENT = "extra_user_agent"
+        const val EXTRA_CANDIDATES = "extra_candidates"
+        const val EXTRA_REFRESH_PAGE = "extra_refresh_page"
+        const val EXTRA_REFRESH_REFERER = "extra_refresh_referer"
+        const val EXTRA_REFRESH_MODE = "extra_refresh_mode"
+        const val REFRESH_UNLIMPLAY = "unlimplay"
+        const val REFRESH_TMDB = "tmdb"
+        const val REFRESH_GENERIC = "generic"
+        private const val OVERLAY_AUTO_HIDE_MS = 4_000L
+        private const val WATCHDOG_INTERVAL_MS = 3_000L
+        private const val STALL_TIMEOUT_MS = 20_000L
+        private const val MIN_RECOVERY_INTERVAL_MS = 12_000L
+        private const val HEALTHY_PLAY_MS = 20_000L
+        private const val MAX_REFRESH_ATTEMPTS = 2
+        private const val DEFAULT_UA =
+            "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 " +
+                "(KHTML, like Gecko) Chrome/66.0.3359.158 Mobile Safari/537.36"
+
+        /**
+         * Opens the native player with every resolved stream candidate. The
+         * first one starts playback; the rest are used automatically as
+         * server/link failover if it stops working.
+         */
+        fun launch(
+            context: Context,
+            candidates: List<NativeStreamCandidate>,
+            title: String,
+            refreshPage: String = "",
+            refreshReferer: String = "",
+            refreshMode: String = ""
+        ): Boolean {
+            val playable = candidates.filter { it.isPlayable() }.distinctBy { it.url }
+            val first = playable.firstOrNull() ?: return false
+            val intent = Intent(context, NativeHlsActivity::class.java)
+                .putExtra(EXTRA_URL, first.url)
+                .putExtra(EXTRA_TITLE, title)
+                .putExtra(EXTRA_REFERER, first.referer)
+                .putExtra(EXTRA_USER_AGENT, first.userAgent)
+                .putExtra(EXTRA_CANDIDATES, ArrayList(playable) as java.io.Serializable)
+            if (refreshPage.isNotBlank() && refreshMode.isNotBlank()) {
+                intent.putExtra(EXTRA_REFRESH_PAGE, refreshPage)
+                intent.putExtra(EXTRA_REFRESH_REFERER, refreshReferer)
+                intent.putExtra(EXTRA_REFRESH_MODE, refreshMode)
+            }
+            context.startActivity(intent)
+            return true
+        }
     }
 }

@@ -3,11 +3,21 @@ package com.example.data.nativeplayer
 import com.example.data.network.HttpClients
 import com.example.data.player.PlaybackTuning
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.Request
+import okhttp3.Response
 import org.json.JSONObject
+import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 /**
  * Resolves a playable HLS URL from Unlimplay's own embed page.
@@ -23,7 +33,8 @@ object UnlimplayResolver {
     data class NativeStream(
         val url: String,
         val referer: String,
-        val userAgent: String
+        val userAgent: String,
+        val label: String = ""
     )
 
     private const val REFERER = "https://unlimplay.com/"
@@ -34,11 +45,37 @@ object UnlimplayResolver {
 
     private val probeClient by lazy {
         HttpClients.api.newBuilder()
-            .connectTimeout(7, TimeUnit.SECONDS)
-            .readTimeout(9, TimeUnit.SECONDS)
-            .callTimeout(12, TimeUnit.SECONDS)
+            .connectTimeout(4, TimeUnit.SECONDS)
+            .readTimeout(5, TimeUnit.SECONDS)
+            .callTimeout(7, TimeUnit.SECONDS)
             .build()
     }
+
+    /**
+     * After the first server answers, wait at most this long for the other
+     * parallel probes so a slightly slower (possibly higher quality) server
+     * can still win the ranking. Dead servers are never waited for.
+     */
+    private const val PROBE_GRACE_MS = 700L
+
+    /** Hard cap while no server has answered yet. */
+    private const val PROBE_WAIT_MS = 8_000L
+
+    internal data class ProbeQuality(
+        val area: Long,
+        val bandwidth: Long,
+        val isMaster: Boolean,
+        val variantUrl: String? = null,
+        val variantUrls: List<String> = emptyList()
+    )
+
+    private data class RankedStream(
+        val languageRank: Int,
+        val baseScore: Int,
+        val stream: NativeStream,
+        val quality: ProbeQuality,
+        val originalUrl: String
+    )
 
     fun supports(url: String): Boolean {
         val uri = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return false
@@ -47,14 +84,22 @@ object UnlimplayResolver {
         return host.endsWith("unlimplay.com") && path.startsWith("/f/embed/")
     }
 
-    suspend fun resolve(
+    /**
+     * Every playable Unlimplay server, best first. Servers are grouped by
+     * language priority (Latino/ES first) and inside each language ordered by
+     * the best quality actually offered (resolution/bandwidth of the master
+     * playlist). The native player walks this list automatically when a link
+     * stops working.
+     */
+    suspend fun resolveCandidates(
         pageUrl: String,
         limits: PlaybackTuning.VideoLimits? = null
-    ): NativeStream? = withContext(Dispatchers.IO) {
-        val html = fetchPage(pageUrl) ?: return@withContext null
+    ): List<NativeStream> = withContext(Dispatchers.IO) {
+        val html = fetchPage(pageUrl) ?: return@withContext emptyList()
         val embeds = extractEmbeds(html)
+        val resolved = mutableListOf<NativeStream>()
         if (embeds != null) {
-            val candidates = mutableListOf<Pair<Int, String>>()
+            val candidates = mutableListOf<RankedCandidate>()
             val languages = embeds.keys()
             while (languages.hasNext()) {
                 val language = languages.next()
@@ -64,22 +109,134 @@ object UnlimplayResolver {
                     val server = serverNames.next()
                     val url = servers.optString(server).trim()
                     if (!url.startsWith("http")) continue
-                    candidates.add(score(language, server, url) to url)
+                    candidates += RankedCandidate(
+                        languageRank = languageRank(language),
+                        baseScore = score(language, server, url),
+                        url = url
+                    )
                 }
             }
-            for ((_, url) in candidates.sortedBy { it.first }.take(6)) {
-                if (probe(url)) {
-                    return@withContext NativeStream(url, REFERER, MOBILE_UA)
+            // Probe the most promising legacy candidates in parallel, then sort
+            // the working ones by language + real offered quality. The player
+            // must not wait for dead servers (they used to hit the 12 s timeout
+            // and delay playback by > 10 s): as soon as one probe succeeds we
+            // only keep a short grace window for the others, then cancel the
+            // remaining requests.
+            val ranked = fastestProbes(
+                candidates.sortedBy { it.baseScore }.take(8)
+            ) { candidate -> probe(candidate.url) }
+            val ordered = ranked
+                .mapNotNull { (candidate, quality) ->
+                    quality?.let { q ->
+                        RankedStream(
+                            languageRank = candidate.languageRank,
+                            baseScore = candidate.baseScore,
+                            // When the link is a master playlist, play the
+                            // concrete best rendition directly instead of
+                            // letting ExoPlayer switch resolutions mid-stream
+                            // (source of green/corrupted frames on TV boxes).
+                            stream = NativeStream(
+                                q.variantUrl ?: candidate.url,
+                                REFERER,
+                                MOBILE_UA,
+                                if (q.variantUrl != null && q.variantUrl != candidate.url) {
+                                    NativeHlsResolver.LABEL_QUALITY
+                                } else {
+                                    NativeHlsResolver.LABEL_DIRECT
+                                }
+                            ),
+                            quality = q,
+                            originalUrl = candidate.url
+                        )
+                    }
+                }
+                .sortedWith(
+                    compareBy<RankedStream> { it.languageRank }
+                        .thenByDescending { it.quality.area }
+                        .thenByDescending { it.quality.bandwidth }
+                        .thenByDescending { it.quality.isMaster }
+                        .thenBy { it.baseScore }
+                )
+            // For master links every rendition is offered from highest to
+            // lowest, then the original master as a fallback. The player
+            // starts at the maximum quality but can step down if the device
+            // or connection cannot sustain it instead of getting stuck.
+            resolved += ordered
+                .flatMap { item ->
+                    val ladder = item.quality.variantUrls
+                    if (ladder.isNotEmpty()) {
+                        ladder.map {
+                            NativeStream(
+                                it,
+                                REFERER,
+                                MOBILE_UA,
+                                NativeHlsResolver.LABEL_QUALITY
+                            )
+                        } + NativeStream(
+                            item.originalUrl,
+                            REFERER,
+                            MOBILE_UA,
+                            NativeHlsResolver.LABEL_MASTER
+                        )
+                    } else {
+                        listOf(item.stream)
+                    }
+                }
+                .distinctBy { it.url }
+        }
+        if (resolved.isEmpty()) {
+            // Newer Unlimplay pages sometimes inline the player config instead
+            // of the legacy EMBEDS object. Use the shared extractor so native
+            // mode does not silently fall back to the iframe in that case.
+            NativeHlsResolver.extractBestVariantFromText(html, pageUrl, limits)?.let {
+                val ladder = NativeHlsResolver.variantLadder(it, REFERER)
+                if (ladder.isNotEmpty()) {
+                    resolved += ladder.map { variantUrl ->
+                        NativeStream(
+                            variantUrl,
+                            REFERER,
+                            MOBILE_UA,
+                            NativeHlsResolver.LABEL_QUALITY
+                        )
+                    }
+                    resolved += NativeStream(
+                        it,
+                        REFERER,
+                        MOBILE_UA,
+                        NativeHlsResolver.LABEL_MASTER
+                    )
+                } else {
+                    resolved += NativeStream(
+                        it,
+                        REFERER,
+                        MOBILE_UA,
+                        NativeHlsResolver.LABEL_DIRECT
+                    )
                 }
             }
         }
-        // Newer Unlimplay pages sometimes inline the player config instead of
-        // the legacy EMBEDS object. Use the shared extractor so native mode
-        // does not silently fall back to the iframe in that case.
-        NativeHlsResolver.extractBestVariantFromText(html, pageUrl, limits)?.let {
-            return@withContext NativeStream(it, REFERER, MOBILE_UA)
+        resolved
+    }
+
+    suspend fun resolve(
+        pageUrl: String,
+        limits: PlaybackTuning.VideoLimits? = null
+    ): NativeStream? = resolveCandidates(pageUrl, limits).firstOrNull()
+
+    private data class RankedCandidate(
+        val languageRank: Int,
+        val baseScore: Int,
+        val url: String
+    )
+
+    private fun languageRank(language: String): Int {
+        val lang = language.lowercase(Locale.ROOT)
+        return when {
+            lang.contains("latino") -> 0
+            lang.contains("espa") -> 20
+            lang.contains("subt") -> 40
+            else -> 60
         }
-        null
     }
 
     /** A lower score is tried first. */
@@ -139,11 +296,28 @@ object UnlimplayResolver {
     }
 
     private fun extractEmbeds(html: String): JSONObject? {
-        val marker = "const EMBEDS"
-        val markerIndex = html.indexOf(marker)
-        if (markerIndex < 0) return null
-        val start = html.indexOf('{', markerIndex)
-        if (start < 0) return null
+        // Current pages expose the server map through finalizePlayer({...});
+        // older ones inline `const EMBEDS = {...}`. Read whichever exists.
+        for (marker in listOf("finalizePlayer(", "const EMBEDS")) {
+            var from = 0
+            while (true) {
+                val markerIndex = html.indexOf(marker, from)
+                if (markerIndex < 0) break
+                from = markerIndex + marker.length
+                var cursor = from
+                while (cursor < html.length &&
+                    (html[cursor].isWhitespace() || html[cursor] == '=')
+                ) {
+                    cursor++
+                }
+                if (cursor >= html.length || html[cursor] != '{') continue
+                parseJsonObjectAt(html, cursor)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun parseJsonObjectAt(html: String, start: Int): JSONObject? {
         var depth = 0
         var inString = false
         var escaped = false
@@ -173,23 +347,122 @@ object UnlimplayResolver {
         return null
     }
 
-    private fun probe(url: String): Boolean {
-        val request = Request.Builder()
-            .url(url)
-            .header("User-Agent", MOBILE_UA)
-            .header("Referer", REFERER)
-            .header("Origin", ORIGIN)
-            .header("Accept", "application/vnd.apple.mpegurl,application/x-mpegURL,*/*")
-            .get()
-            .build()
-        return try {
-            probeClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return false
-                val prefix = response.peekBody(4096).string()
-                prefix.contains("#EXTM3U")
+    /**
+     * Runs all [probe]s concurrently and returns the successful ones. While no
+     * probe has succeeded it waits up to [waitMs]; once the first success
+     * arrives it only waits [graceMs] more so slower probes can still compete
+     * in the ranking. Anything still pending after that is cancelled (the
+     * OkHttp call is cancelled too), so dead servers cannot delay startup.
+     */
+    internal suspend fun <T> fastestProbes(
+        items: List<T>,
+        graceMs: Long = PROBE_GRACE_MS,
+        waitMs: Long = PROBE_WAIT_MS,
+        probe: suspend (T) -> ProbeQuality?
+    ): List<Pair<T, ProbeQuality>> = coroutineScope {
+        if (items.isEmpty()) return@coroutineScope emptyList()
+        val results = Channel<Pair<T, ProbeQuality?>>(Channel.UNLIMITED)
+        val jobs = items.map { item ->
+            launch {
+                val quality = runCatching { probe(item) }.getOrNull()
+                results.send(item to quality)
             }
-        } catch (_: Throwable) {
-            false
         }
+        launch {
+            jobs.forEach { it.join() }
+            results.close()
+        }
+        val collected = mutableListOf<Pair<T, ProbeQuality>>()
+        var firstSuccessAt = 0L
+        while (true) {
+            val remainingMs = if (firstSuccessAt == 0L) {
+                waitMs
+            } else {
+                (firstSuccessAt + TimeUnit.MILLISECONDS.toNanos(graceMs) -
+                    System.nanoTime()) / 1_000_000L
+            }
+            if (remainingMs <= 0L) break
+            val received = withTimeoutOrNull(remainingMs) { results.receiveCatching() }
+                ?: break
+            val pair = received.getOrNull() ?: break
+            val quality = pair.second ?: continue
+            collected += pair.first to quality
+            if (firstSuccessAt == 0L) firstSuccessAt = System.nanoTime()
+        }
+        jobs.forEach { it.cancel() }
+        collected
+    }
+
+    /**
+     * Checks that the URL answers an HLS playlist and, when it is a master
+     * playlist, returns the best resolution/bandwidth it offers. Returns null
+     * when the link is not playable. Enqueued asynchronously so cancelling the
+     * coroutine also cancels the HTTP request.
+     */
+    private suspend fun probe(url: String): ProbeQuality? =
+        suspendCancellableCoroutine { continuation ->
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", MOBILE_UA)
+                .header("Referer", REFERER)
+                .header("Origin", ORIGIN)
+                .header("Accept", "application/vnd.apple.mpegurl,application/x-mpegURL,*/*")
+                .get()
+                .build()
+            val call = probeClient.newCall(request)
+            continuation.invokeOnCancellation {
+                runCatching { call.cancel() }
+            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (continuation.isActive) continuation.resume(null)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val quality = try {
+                        response.use { parseProbeResponse(it) }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                    if (continuation.isActive) continuation.resume(quality)
+                }
+            })
+        }
+
+    private fun parseProbeResponse(response: Response): ProbeQuality? {
+        if (!response.isSuccessful) return null
+        // A master playlist is only a few KB; 64 KB also survives long
+        // tokenized URLs and segment-free headers.
+        val prefix = response.peekBody(64 * 1024).string()
+        if (!prefix.contains("#EXTM3U")) return null
+        if (!prefix.contains("#EXT-X-STREAM-INF", ignoreCase = true)) {
+            return ProbeQuality(area = 0L, bandwidth = 0L, isMaster = false)
+        }
+        // Resolve relative variant URLs against the final URL after redirects,
+        // not against the redirector (cps.php) URL.
+        val finalUrl = response.request.url.toString()
+        val variants = NativeHlsResolver.parseVariants(prefix, finalUrl)
+            .sortedWith(
+                compareByDescending<NativeHlsResolver.Variant> {
+                    it.width.toLong() * it.height.toLong()
+                }.thenByDescending { it.bandwidth }
+            )
+        val best = variants.firstOrNull()
+        // Masters with a separate audio rendition cannot be played through one
+        // of their video variants: it has no audio. Keep ranking by the best
+        // variant's quality, but hand the master URL to the player so it loads
+        // the audio track too.
+        val separateAudio = NativeHlsResolver.hasSeparateAudio(prefix)
+        return ProbeQuality(
+            area = best?.let { it.width.toLong() * it.height.toLong() } ?: 0L,
+            bandwidth = best?.bandwidth ?: 0L,
+            isMaster = true,
+            variantUrl = if (separateAudio) null else best?.url,
+            variantUrls = if (separateAudio) {
+                emptyList()
+            } else {
+                variants.map { it.url }.distinct()
+            }
+        )
     }
 }

@@ -56,6 +56,15 @@ class PlaybackTuningTest {
     }
 
     @Test
+    fun `4k detection covers UHD and DCI 4k but not 1080p`() {
+        assertTrue(PlaybackTuning.is4kVideo(3840, 2160))
+        assertTrue(PlaybackTuning.is4kVideo(4096, 2160))
+        assertTrue(PlaybackTuning.is4kVideo(0, 2160))
+        assertFalse(PlaybackTuning.is4kVideo(1920, 1080))
+        assertFalse(PlaybackTuning.is4kVideo(0, 0))
+    }
+
+    @Test
     fun `1080p cap still allows 60 fps so smooth sports streams are not excluded`() {
         val limits = PlaybackTuning.limitsFor(
             fourKDecoder = false,

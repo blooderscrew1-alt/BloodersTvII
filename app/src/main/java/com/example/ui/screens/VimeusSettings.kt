@@ -319,7 +319,7 @@ fun VimeusSettingsContent(
 
             SettingsCard(
                 title = "Cómo se usa en la app",
-                subtitle = "Vimeus aparece junto a NSRPlay en Películas y Series.",
+                subtitle = "Vimeus aparece junto a las demás fuentes en Películas y Series.",
                 icon = Icons.Default.PlayArrow,
                 primaryColor = primaryColor
             ) {

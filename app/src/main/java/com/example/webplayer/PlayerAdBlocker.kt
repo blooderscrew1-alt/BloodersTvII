@@ -80,7 +80,15 @@ object PlayerAdBlocker {
         "reviversoft.com",
         "adf.ly",
         "shorte.st",
-        "linkvertise.com"
+        "linkvertise.com",
+        // Ad networks observed on Unlimplay's embed (3.16): AdAngle banners,
+        // their Pin-Up landing and VAST/preroll hosts.
+        "agl003.com",
+        "gopupnet.com",
+        "ffb7df5a878b59e42e257c042f54bed2.com",
+        "bashirian.biz",
+        "servetraff.com",
+        "quickcore.fun"
     )
 
     private val BLOCKED_KEYWORDS = listOf(        "/googleads/",
@@ -100,7 +108,9 @@ object PlayerAdBlocker {
         "onclickads",
         "adsterra",
         "hilltopads",
-        "clickadu"
+        "clickadu",
+        "adangle",
+        "gopupnet"
     )
 
     /**
@@ -138,13 +148,20 @@ object PlayerAdBlocker {
     private val PIN_UP_HOST_TOKENS = listOf("pin-up", "pinup")
     private val PIN_UP_HOST_SUFFIXES = listOf(
         "pin-up.world", "pinup.world", "pin-up.casino", "pinup.casino",
-        "pin-up.bet", "pinup.bet", "p91up4672.com"
+        "pin-up.bet", "pinup.bet", "p91up4672.com",
+        // AdAngle sticker/banner network and its Pin-Up landing (3.16).
+        "agl003.com", "gopupnet.com"
+    )
+
+    /** AdAngle rotates the numeric suffix of its serving domains. */
+    private val AD_ANGLE_HOST = Regex(
+        """(^|\.)agl\d{2,5}\.(?:com|net|org|io|xyz|top|site|online|info|biz)$"""
     )
 
     /** Possible TV domains for brands whose base name does not contain a dot. */
     private const val BRAND_TLD_REGEX = """[a-z0-9-]*\.[a-z]{2,24}"""
     private val AD_LANDING_MARKER = Regex(
-        """(?:[?&](?:landing_id|form_email|form_phone|trid|s[1-5])=|preroll)""",
+        """(?:[?&](?:landing_id|form_email|form_phone|trid|sub_?id[1-5]?|s[1-5])=|preroll)""",
         RegexOption.IGNORE_CASE
     )
 
@@ -312,6 +329,7 @@ object PlayerAdBlocker {
         for (suffix in BLOCKED_HOST_SUFFIXES) {
             if (host == suffix || host.endsWith(".$suffix")) return true
         }
+        if (AD_ANGLE_HOST.containsMatchIn(host)) return true
 
         val lowerUrl = url.lowercase(Locale.ROOT)
         for (keyword in BLOCKED_KEYWORDS) {
@@ -378,7 +396,7 @@ object PlayerAdBlocker {
 
             var TOKENS = __BH_TOKENS__;
             var SUFFIXES = __BH_SUFFIXES__;
-            var CAMPAIGN = /(?:[?&](?:landing_id|form_email|form_phone|trid|s[1-5])=|preroll)/i;
+            var CAMPAIGN = /(?:[?&](?:landing_id|form_email|form_phone|trid|sub_?id[1-5]?|s[1-5])=|preroll)/i;
             var ATTRS = [
                 'href', 'src', 'action', 'data-href', 'data-url',
                 'data-redirect', 'data-target-url', 'style'
@@ -547,11 +565,66 @@ object PlayerAdBlocker {
                 return false;
             }
 
+            function isAdNode(el) {
+                try {
+                    var tag = String(el.tagName || '').toLowerCase();
+                    var id = String(el.id || '').toLowerCase();
+                    var cls = typeof el.className === 'string' ?
+                        el.className.toLowerCase() : '';
+                    // AdAngle (Unlimplay's sticker/banner network) wraps every
+                    // creative in <ins id="ins-..."> with adangle-* nodes.
+                    if (tag === 'ins' && id.indexOf('ins-') === 0) return true;
+                    if (id.indexOf('adangle-') === 0 ||
+                        cls.indexOf('adangle') >= 0) return true;
+                    var values = [
+                        el.getAttribute ? el.getAttribute('src') : null,
+                        el.getAttribute ? el.getAttribute('href') : null
+                    ];
+                    for (var i = 0; i < values.length; i++) {
+                        var v = clean(values[i]);
+                        if (!v) continue;
+                        if (v.indexOf('gopupnet.com') >= 0 ||
+                            v.indexOf('pinup_banner') >= 0 ||
+                            v.indexOf('pinup_sticker') >= 0 ||
+                            v.indexOf('pin-up_banner') >= 0 ||
+                            v.indexOf('pin-up_sticker') >= 0) return true;
+                    }
+                } catch (e) {}
+                return false;
+            }
+
+            function removeAdNode(el) {
+                var node = el;
+                var sticky = null;
+                for (var depth = 0; depth < 10 && node && node.nodeType === 1; depth++) {
+                    if (node === document.body || node === document.documentElement) break;
+                    var tag = String(node.tagName || '').toLowerCase();
+                    var id = String(node.id || '').toLowerCase();
+                    var cls = typeof node.className === 'string' ?
+                        node.className.toLowerCase() : '';
+                    if (tag === 'ins' && id.indexOf('ins-') === 0) {
+                        if (node.parentNode) node.parentNode.removeChild(node);
+                        return true;
+                    }
+                    if (!sticky && cls.indexOf('adangle_stiker') >= 0) sticky = node;
+                    node = node.parentNode;
+                }
+                var target = sticky || el;
+                if (target && target.parentNode) {
+                    target.parentNode.removeChild(target);
+                    return true;
+                }
+                return false;
+            }
+
             function purge(el) {
                 if (!el || el.nodeType !== 1) return false;
                 if (el === document.body || el === document.documentElement) return false;
                 if (el.getAttribute &&
                     el.getAttribute('data-blooders-provider') === '1') return false;
+                // Explicit ad-network nodes win over the broad #iarea guard:
+                // the AdAngle sticker is injected inside the player area.
+                if (isAdNode(el)) return removeAdNode(el);
                 if (isProtectedPlayer(el)) return false;
                 // Remove the overlay wrapper before detaching its child: once
                 // the anchor/iframe is removed it no longer has a parent to
@@ -586,6 +659,7 @@ object PlayerAdBlocker {
                 if (el === document.body || el === document.documentElement) return false;
                 if (el.getAttribute &&
                     el.getAttribute('data-blooders-provider') === '1') return false;
+                if (isAdNode(el)) return purge(el);
                 if (isProtectedPlayer(el)) return false;
                 for (var i = 0; i < ATTRS.length; i++) {
                     var value = el.getAttribute ? el.getAttribute(ATTRS[i]) : null;
@@ -608,7 +682,9 @@ object PlayerAdBlocker {
                         'a[href], area[href], form[action], iframe[src], ' +
                         'frame[src], object[data], embed[src], img[src], ' +
                         '[data-href], [data-url], [data-redirect], [data-target-url], ' +
-                        '[style*="pin-up" i], [style*="pinup" i]'
+                        '[style*="pin-up" i], [style*="pinup" i], ' +
+                        'ins[id], [id^="adangle-"], [class*="adangle"], ' +
+                        'a[href*="gopupnet"], img[src*="pinup_"], img[src*="pin-up"]'
                     );
                 } catch (e) { return removed; }
                 var limit = Math.min(nodes.length, 500);
@@ -887,6 +963,10 @@ object PlayerAdBlocker {
         #vast-overlay, .videoAdUi, .videoAdUiSkipButton, .ytp-ad-skip-button,
         iframe[src*="doubleclick"], iframe[src*="googleadservices"], iframe[src*="ads"],
         .taboola, .outbrain, .sponsor-box, .promoted-content,
+        .adangle_stiker, [id^="adangle-"], [class*="adangle"], ins[id^="ins-"],
+        a[href*="gopupnet.com"], img[src*="gopupnet"], img[src*="pinup_banner"],
+        img[src*="pinup_sticker"], img[src*="pin-up_"], iframe[src*="agl003"],
+        iframe[src*="gopupnet"],
         #cookie-notice, #cookie-banner, .cookie-consent-banner {
             display: none !important;
             visibility: hidden !important;

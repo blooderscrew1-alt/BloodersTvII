@@ -80,6 +80,7 @@ object SettingsBackupManager {
             put("blockGamblingAds", repository.blockGamblingAds.value)
             put("playerMode", repository.playerMode.value)
             put("ambilightFix", repository.ambilightFix.value)
+            put("nativeMaxQuality", repository.nativeMaxQuality.value)
             put("videoFitMode", repository.videoFitMode.value.id)
             put("homeProvider", repository.homeProvider.value)
             put("parentalPin", repository.parentalPin.value)
@@ -165,6 +166,9 @@ object SettingsBackupManager {
             }
             if (settings.has("ambilightFix")) {
                 repository.setAmbilightFix(settings.optBoolean("ambilightFix", false))
+            }
+            if (settings.has("nativeMaxQuality")) {
+                repository.setNativeMaxQuality(settings.optBoolean("nativeMaxQuality", false))
             }
             if (settings.has("videoFitMode")) {
                 repository.setVideoFitMode(

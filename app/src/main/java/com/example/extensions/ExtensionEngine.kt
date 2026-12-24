@@ -94,8 +94,13 @@ object ExtensionEngine {
                     var css = '.ytp-ad-module, .ytp-ad-overlay-container, .ytp-ad-player-overlay, ' +
                         '.video-ads, .ad-showing .ad-container, .ad-overlay, .vast-overlay, ' +
                         '#vast-overlay, .videoAdUi, .videoAdUiSkipButton, ' +
+                        '.adangle_stiker, [id^="adangle-"], [class*="adangle"], ' +
+                        'ins[id^="ins-"], a[href*="gopupnet.com"], ' +
+                        'img[src*="gopupnet"], img[src*="pinup_banner"], ' +
+                        'img[src*="pinup_sticker"], img[src*="pin-up_"], ' +
                         'iframe[src*="doubleclick"], iframe[src*="googleadservices"], ' +
-                        'iframe[src*="adsterra"] ' +
+                        'iframe[src*="adsterra"], iframe[src*="agl003"], ' +
+                        'iframe[src*="gopupnet"] ' +
                         '{ display: none !important; visibility: hidden !important; height: 0 !important; width: 0 !important; }';
                     if (window.GM_addStyle) { window.GM_addStyle(css); }
                 })();

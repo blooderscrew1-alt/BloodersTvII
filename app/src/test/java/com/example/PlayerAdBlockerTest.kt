@@ -88,6 +88,48 @@ class PlayerAdBlockerTest {
     }
 
     @Test
+    fun `adangle pin-up sticker banner network is blocked`() {
+        // Respuestas reales del embed de Unlimplay (Titanic, 3.16): script de
+        // AdAngle, sticker de Pin-Up, landing y CDN de la creatividad.
+        val adUrls = listOf(
+            "https://cvt-s2.agl003.com/o/s/114ceb8fd4b175d08f041c62576b2f82.js",
+            "https://cvt-s2.agl003.com/b/data",
+            "https://cvt-s2.agl003.com/dr/ZHIvM2UWNTliZDAtMTJiZSWWMDIz?cp.domain=unlimplay.com",
+            "https://b-c.spix.agl003.com/pt/YTWyMDkmYzWzOTUmYjWyNDY3MyZwPTIwMA",
+            "https://gopupnet.com/6hmBG0ah/?subId2=unlimplay.com" +
+                "&subId3=pinup_sticker_fortun_500x200_mx_dinero&subId4=MX",
+            "https://amd-cdn-1.ffb7df5a878b59e42e257c042f54bed2.com/content/stream/agl/" +
+                "pinup_sticker_fortun_500x200_mx_dinero.jpg"
+        )
+        for (url in adUrls) {
+            assertTrue("AdAngle debe bloquearse: $url", PlayerAdBlocker.isAdUrl(url, true))
+        }
+        // El script, el landing Pin-Up y el clic se bloquean siempre, incluso
+        // con el interruptor opcional de casinos apagado.
+        for (url in adUrls.take(5)) {
+            assertTrue("Pin-Up/AdAngle duro: $url", PlayerAdBlocker.isGamblingBlocked(url, false))
+        }
+        // Dominio rotativo de AdAngle y landing rotativa con subId3=pinup...
+        assertTrue(
+            PlayerAdBlocker.isAdUrl("https://cvt-s3.agl004.com/o/s/abc.js", true)
+        )
+        assertTrue(
+            PlayerAdBlocker.isGamblingBlocked(
+                "https://otro-rotador.example/l/?subId2=unlimplay.com" +
+                    "&subId3=pinup_banner_fortun_360x90_mx_dinero",
+                false
+            )
+        )
+        // El CDN de video legítimo de Unlimplay no se toca.
+        assertFalse(
+            PlayerAdBlocker.isAdUrl(
+                "https://unlimplay.com/mmv.php/m/597/0/0/auto/754847cae2606f1e4c5e/index.m3u8",
+                true
+            )
+        )
+    }
+
+    @Test
     fun `normal video URLs and ordinary query text are not blocked`() {
         val urls = listOf(
             "https://cdn.example.com/live/embed/123.m3u8",
@@ -121,6 +163,10 @@ class PlayerAdBlockerTest {
         assertTrue(all.contains("_vastStop"))
         assertTrue(all.contains("buildPlayer"))
         assertTrue(all.contains("isProtectedPlayer"))
+        assertTrue(all.contains("adangle"))
+        assertTrue(all.contains("ins-"))
+        assertTrue(all.contains("gopupnet"))
+        assertTrue(all.contains("sub_?id"))
         assertFalse(all.contains("[BHFRAME]"))
         assertTrue(PlayerAdBlocker.gamblingGuardScript(true, true).contains("[BHFRAME]"))
     }

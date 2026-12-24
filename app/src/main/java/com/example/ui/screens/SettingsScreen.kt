@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Cached
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
@@ -557,6 +558,21 @@ fun SettingsScreen(
 
         item {
             SettingsCard(
+                title = "Máxima calidad en el reproductor nativo",
+                subtitle = "El reproductor nativo reproduce siempre la variante de mayor calidad ofrecida por el enlace (4K/8K si existe), igual que el embed original. El cambio de servidor es siempre automático.",
+                icon = Icons.Default.HighQuality,
+                primaryColor = primaryColor
+            ) {
+                Text(
+                    text = "Si el equipo no puede decodificar la máxima calidad, el reproductor baja automáticamente a 1080p y luego a software sin cerrar la app.",
+                    color = Color(0xFF8F9DAA),
+                    fontSize = 10.sp
+                )
+            }
+        }
+
+        item {
+            SettingsCard(
                 title = "Fix Ambilight / Captura de Pantalla (ESP32 / LEDs)",
                 subtitle = "Permite que Hyperion, Ambilight ESP32, Hue Stream y apps de captura lean la imagen del video sin pantalla negra.",
                 icon = Icons.Default.Tv,
@@ -1014,7 +1030,6 @@ private fun AllVideoSourcesSettingsContent(
                         ) {
                             Text(
                                 text = when (source.id) {
-                                    "nsr" -> "NSRPlay"
                                     "vimeus" -> "Vimeus"
                                     "unlimplay" -> "Unlimplay"
                                     "facilitoplay" -> "FacilitoPlay"
@@ -1077,8 +1092,7 @@ private fun AllVideoSourcesSettingsContent(
                         "moviemaster" to "MovieMaster",
                         "vimeus" to "Vimeus",
                         "unlimplay" to "Unlimplay",
-                        "none" to "Ninguna",
-                        "nsr" to "NSRPlay"
+                        "none" to "Ninguna"
                     ).forEach { (value, label) ->
                         val selected = homeProvider == value
                         Button(
@@ -1104,9 +1118,6 @@ private fun AllVideoSourcesSettingsContent(
 
         item { ProviderSectionLabel("Fuentes adicionales · FacilitoPlay, MovieMaster y TukiPlay", primaryColor) }
         item { TmdbEmbedSourcesSettingsContent(primaryColor = primaryColor, embedded = true) }
-
-        item { ProviderSectionLabel("NSRPlay", primaryColor) }
-        item { NsrPlaySettingsContent(primaryColor = primaryColor, embedded = true) }
 
         item { ProviderSectionLabel("Magis · TV y VOD", primaryColor) }
         item { NovatvSettingsContent(repository = repository, primaryColor = primaryColor, embedded = true) }

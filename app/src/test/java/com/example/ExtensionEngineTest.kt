@@ -222,5 +222,7 @@ class ExtensionEngineTest {
         assertFalse(ublock.scriptContent.contains("[id*=\"ad-\"]"))
         assertFalse(ublock.scriptContent.contains("[class*=\"ad-\"]"))
         assertFalse(ublock.scriptContent.contains(".adsbygoogle"))
+        assertTrue(ublock.scriptContent.contains("adangle_stiker"))
+        assertTrue(ublock.scriptContent.contains("[id^=\"adangle-\"]"))
     }
 }

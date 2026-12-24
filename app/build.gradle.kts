@@ -41,8 +41,8 @@ android {
     // TV-box installers reject manifest/API combinations they do not know.
     minSdk = 24
     targetSdk = 36
-    versionCode = 118
-    versionName = "3.15"
+    versionCode = 132
+    versionName = "3.29"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -159,6 +159,7 @@ dependencies {
   implementation(libs.androidx.media3.ui)
   implementation(libs.androidx.media3.hls)
   implementation(libs.androidx.media3.datasource)
+  implementation(libs.androidx.media3.datasource.okhttp)
   // Android TV home screen (Watch Next / recommendations / channels row).
   implementation(libs.androidx.tvprovider)
   // Uncomment to use Firestore:

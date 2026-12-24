@@ -182,20 +182,20 @@ fun TmdbEmbedDetailScreen(
             val directReferer = source.baseUrl + "/"
             scope.launch {
                 val direct = withContext(Dispatchers.IO) {
-                    NativeHlsResolver.resolveTmdbEmbed(
+                    NativeHlsResolver.resolveTmdbEmbedAll(
                         embedUrl,
                         directReferer,
-                        PlaybackTuning.videoLimits(context.applicationContext)
+                        PlaybackTuning.nativePlayerLimits(context.applicationContext)
                     )
                 }
-                if (direct != null) {
-                    context.startActivity(
-                        Intent(context, NativeHlsActivity::class.java).apply {
-                            putExtra(NativeHlsActivity.EXTRA_URL, direct.url)
-                            putExtra(NativeHlsActivity.EXTRA_TITLE, label)
-                            putExtra(NativeHlsActivity.EXTRA_REFERER, direct.referer)
-                            putExtra(NativeHlsActivity.EXTRA_USER_AGENT, direct.userAgent)
-                        }
+                if (direct.isNotEmpty()) {
+                    NativeHlsActivity.launch(
+                        context,
+                        direct,
+                        label,
+                        refreshPage = embedUrl,
+                        refreshReferer = directReferer,
+                        refreshMode = NativeHlsActivity.REFRESH_TMDB
                     )
                 } else {
                     Toast.makeText(

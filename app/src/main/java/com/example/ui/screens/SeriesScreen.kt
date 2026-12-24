@@ -267,7 +267,7 @@ fun SeriesScreen(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "Tus series de listas IPTV, cuentas Xtream y NSRPlay aparecerán aquí automáticamente.",
+                    text = "Tus series de listas IPTV, cuentas Xtream y fuentes de video aparecerán aquí automáticamente.",
                     color = Color(0xFF8F9DAA),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,

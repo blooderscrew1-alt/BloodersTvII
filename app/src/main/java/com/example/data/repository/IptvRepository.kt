@@ -44,15 +44,13 @@ import java.util.UUID
 class IptvRepository(private val context: Context) {
 
     companion object {
-        // NSRPlay is kept available but starts last: it is not working right
-        // now, so it should not take priority over the other providers.
+        // NSRPlay was removed from the sources list.
         val DEFAULT_VIDEO_SOURCES = listOf(
             VideoSourcePreference("vimeus", true),
             VideoSourcePreference("unlimplay", true),
             VideoSourcePreference("facilitoplay", true),
             VideoSourcePreference("moviemaster", true),
             VideoSourcePreference("tukiplay", true),
-            VideoSourcePreference("nsr", true),
             VideoSourcePreference("novatv", true)
         )
     }
@@ -125,6 +123,9 @@ class IptvRepository(private val context: Context) {
 
     private val _ambilightFix = MutableStateFlow(false)
     val ambilightFix: StateFlow<Boolean> = _ambilightFix.asStateFlow()
+
+    private val _nativeMaxQuality = MutableStateFlow(false)
+    val nativeMaxQuality: StateFlow<Boolean> = _nativeMaxQuality.asStateFlow()
 
     private val _videoFitMode = MutableStateFlow(com.example.data.model.VideoFitMode.AUTO)
     val videoFitMode: StateFlow<com.example.data.model.VideoFitMode> =
@@ -370,10 +371,21 @@ class IptvRepository(private val context: Context) {
             prefs.getBoolean("tv_launcher_favorites_row_enabled", true)
         _playerMode.value = prefs.getString("player_mode", "auto") ?: "auto"
         _ambilightFix.value = prefs.getBoolean("ambilight_fix", false)
+        _nativeMaxQuality.value = prefs.getBoolean(
+            com.example.data.player.PlaybackTuning.PREF_NATIVE_MAX_QUALITY,
+            false
+        )
         _videoFitMode.value = com.example.data.model.VideoFitMode.fromId(
             prefs.getString("video_fit_mode", "auto")
         )
-        _homeProvider.value = prefs.getString("home_provider", "tukiplay") ?: "tukiplay"
+        val savedHomeProvider = prefs.getString("home_provider", "tukiplay") ?: "tukiplay"
+        // NSRPlay is no longer a source: migrate installs that had it selected
+        // as the primary source back to the default provider.
+        val cleanHomeProvider = if (savedHomeProvider == "nsr") "tukiplay" else savedHomeProvider
+        _homeProvider.value = cleanHomeProvider
+        if (cleanHomeProvider != savedHomeProvider) {
+            prefs.edit().putString("home_provider", cleanHomeProvider).apply()
+        }
         loadVideoSources()
 
         val locked = prefs.getStringSet("locked_categories", setOf("Adultos", "18+", "XXX")) ?: emptySet()
@@ -1183,6 +1195,14 @@ class IptvRepository(private val context: Context) {
         prefs.edit().putBoolean("ambilight_fix", enabled).apply()
     }
 
+    fun setNativeMaxQuality(enabled: Boolean) {
+        _nativeMaxQuality.value = enabled
+        prefs.edit().putBoolean(
+            com.example.data.player.PlaybackTuning.PREF_NATIVE_MAX_QUALITY,
+            enabled
+        ).apply()
+    }
+
     fun setVideoFitMode(mode: com.example.data.model.VideoFitMode) {
         _videoFitMode.value = mode
         prefs.edit().putString("video_fit_mode", mode.id).apply()
@@ -1190,7 +1210,7 @@ class IptvRepository(private val context: Context) {
 
     fun setHomeProvider(provider: String) {
         val clean = provider.takeIf {
-            it in setOf("nsr", "tukiplay", "moviemaster", "vimeus", "unlimplay", "novatv", "none")
+            it in setOf("tukiplay", "moviemaster", "vimeus", "unlimplay", "novatv", "none")
         } ?: "tukiplay"
         _homeProvider.value = clean
         prefs.edit().putString("home_provider", clean).apply()
@@ -1198,25 +1218,20 @@ class IptvRepository(private val context: Context) {
 
     private fun loadVideoSources() {
         val known = DEFAULT_VIDEO_SOURCES.associateBy { it.id }
-        var order = prefs.getString("video_source_order", null)
+        val order = prefs.getString("video_source_order", null)
             ?.split(",")?.map { it.trim() }?.filter { it.isNotBlank() }
             ?.ifEmpty { null }
             ?: DEFAULT_VIDEO_SOURCES.map { it.id }
-        // One-time migration: installs created before NSRPlay was deprioritized
-        // have it first in the persisted order. Move it to the end while
-        // keeping the relative order of every other provider.
-        if (!prefs.getBoolean("video_source_nsr_last_migrated", false)) {
-            order = order.filter { it != "nsr" } + "nsr"
-            prefs.edit()
-                .putString("video_source_order", order.joinToString(","))
-                .putBoolean("video_source_nsr_last_migrated", true)
-                .apply()
-        }
         val disabled = prefs.getStringSet("video_source_disabled", emptySet()) ?: emptySet()
         val ordered = order.mapNotNull { known[it] }
         val missing = DEFAULT_VIDEO_SOURCES.filter { it.id !in order }
         _videoSources.value = (ordered + missing).map {
             it.copy(enabled = !disabled.contains(it.id))
+        }
+        // Drop removed providers (such as the legacy "nsr" entry) from the
+        // persisted order/disabled sets.
+        if (order.any { it !in known } || disabled.any { it !in known }) {
+            persistVideoSources()
         }
     }
 

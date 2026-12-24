@@ -252,7 +252,7 @@ fun MoviesScreen(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Text(
-                    text = "Tus pelÃ­culas de listas IPTV, cuentas Xtream y NSRPlay aparecerÃ¡n aquÃ­ automÃ¡ticamente.",
+                    text = "Tus pelÃ­culas de listas IPTV, cuentas Xtream y fuentes de video aparecerÃ¡n aquÃ­ automÃ¡ticamente.",
                     color = Color(0xFF8F9DAA),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,

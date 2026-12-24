@@ -3,6 +3,9 @@ package com.example.data.nativeplayer
 import com.example.data.network.HttpClients
 import com.example.data.player.PlaybackTuning
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
@@ -29,6 +32,10 @@ object NativeHlsResolver {
         "Mozilla/5.0 (Linux; Android 9) AppleWebKit/537.36 " +
             "(KHTML, like Gecko) Chrome/66.0.3359.158 Mobile Safari/537.36"
 
+    const val LABEL_DIRECT = "direct"
+    const val LABEL_QUALITY = "quality"
+    const val LABEL_MASTER = "master"
+
     private val M3U8_URL = Regex(
         """https?://[^\s"'<>\\]+?\.m3u8(?:[^\s"'<>\\]*)""",
         RegexOption.IGNORE_CASE
@@ -53,51 +60,157 @@ object NativeHlsResolver {
             host.endsWith("vimeus.net")
     }
 
+    /**
+     * All playable direct streams for the given provider page, in playback
+     * order. The native player receives the whole list so it can switch to the
+     * next server/link automatically if the first one stops working.
+     */
+    suspend fun resolveAll(
+        pageUrl: String,
+        limits: PlaybackTuning.VideoLimits? = null
+    ): List<NativeStreamCandidate> = withContext(Dispatchers.IO) {
+        try {
+            val referer = pageUrl.substringBefore("/e/").trimEnd('/') + "/"
+            val html = get(pageUrl, pageUrl) ?: return@withContext emptyList()
+            val host = hostOf(pageUrl)
+            val isTuki = host.endsWith("tukiplay.com")
+            val streams = when {
+                host.endsWith("vimeus.com") || host.endsWith("vimeus.net") ->
+                    resolveVimeusFromHtml(html, pageUrl, limits)?.let { listOf(it) }.orEmpty()
+                isTuki ->
+                    resolveTukiCandidatesFromHtml(html, pageUrl, limits)
+                else -> resolveFromHtml(html, pageUrl, pageUrl, limits)?.let { listOf(it) }.orEmpty()
+            }
+            val cleaned = streams
+                .map { it.trim() }
+                .filter { it.startsWith("http", true) }
+                .distinct()
+            // Read every master playlist concurrently so several links do not
+            // add up their round trips before the player can start.
+            val ladders = if (isTuki) {
+                emptyMap()
+            } else {
+                coroutineScope {
+                    cleaned.map { raw -> async { raw to variantLadder(raw, pageUrl) } }
+                        .awaitAll()
+                        .toMap()
+                }
+            }
+            val candidates = mutableListOf<NativeStreamCandidate>()
+            for (raw in cleaned) {
+                if (isTuki) {
+                    // TukiPlay keeps its session-protected proxy/CDN URL
+                    // untouched: probing it without the edge-data cookie
+                    // resolves to URLs ExoPlayer cannot open.
+                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_DIRECT)
+                    continue
+                }
+                // Offer every rendition of the master from highest to lowest,
+                // then the master itself as last resort. The player starts at
+                // the maximum quality, but can step down quickly if the device
+                // or connection cannot sustain it instead of looping forever.
+                val ladder = ladders[raw].orEmpty()
+                if (ladder.isNotEmpty()) {
+                    for (variantUrl in ladder) {
+                        candidates += NativeStreamCandidate(
+                            variantUrl,
+                            referer,
+                            UA,
+                            LABEL_QUALITY
+                        )
+                    }
+                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_MASTER)
+                } else {
+                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_DIRECT)
+                }
+            }
+            candidates.distinctBy { it.url }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     suspend fun resolve(
         pageUrl: String,
         limits: PlaybackTuning.VideoLimits? = null
-    ): String? = withContext(Dispatchers.IO) {
-        try {
-            val html = get(pageUrl, pageUrl) ?: return@withContext null
-            val host = hostOf(pageUrl)
-            when {
-                host.endsWith("vimeus.com") || host.endsWith("vimeus.net") ->
-                    resolveVimeusFromHtml(html, pageUrl, limits)
-                host.endsWith("tukiplay.com") ->
-                    resolveTukiFromHtml(html, pageUrl, limits)
-                else -> resolveFromHtml(html, pageUrl, pageUrl, limits)
-            }
-        } catch (_: Throwable) {
-            null
-        }
-    }
+    ): String? = resolveAll(pageUrl, limits).firstOrNull()?.url
 
     /**
      * Direct playback for the additional TMDB embed sources. Every provider
      * first tries generic HLS extraction; TukiPlay additionally understands
-     * its PELIX_CONFIG server list. A null result means the caller should use
+     * its PELIX_CONFIG server list. An empty list means the caller should use
      * the embed player.
      */
+    suspend fun resolveTmdbEmbedAll(
+        pageUrl: String,
+        referer: String,
+        limits: PlaybackTuning.VideoLimits? = null
+    ): List<NativeStreamCandidate> = withContext(Dispatchers.IO) {
+        try {
+            val html = get(pageUrl, referer) ?: return@withContext emptyList()
+            val host = hostOf(pageUrl)
+            val isTuki = host.endsWith("tukiplay.com")
+            val streams = when {
+                isTuki ->
+                    resolveTukiCandidatesFromHtml(html, pageUrl, limits).ifEmpty {
+                        resolveFromHtml(html, pageUrl, referer, limits)
+                            ?.let { listOf(it) }
+                            .orEmpty()
+                    }
+                host.endsWith("vimeus.com") || host.endsWith("vimeus.net") ->
+                    resolveVimeusFromHtml(html, pageUrl, limits)
+                        ?.let { listOf(it) }
+                        .orEmpty()
+                else -> resolveFromHtml(html, pageUrl, referer, limits)
+                    ?.let { listOf(it) }
+                    .orEmpty()
+            }
+            val cleaned = streams
+                .map { it.trim() }
+                .filter { it.startsWith("http", true) }
+                .distinct()
+            val ladders = if (isTuki) {
+                emptyMap()
+            } else {
+                coroutineScope {
+                    cleaned.map { raw -> async { raw to variantLadder(raw, referer) } }
+                        .awaitAll()
+                        .toMap()
+                }
+            }
+            val candidates = mutableListOf<NativeStreamCandidate>()
+            for (raw in cleaned) {
+                if (isTuki) {
+                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_DIRECT)
+                    continue
+                }
+                val ladder = ladders[raw].orEmpty()
+                if (ladder.isNotEmpty()) {
+                    for (variantUrl in ladder) {
+                        candidates += NativeStreamCandidate(
+                            variantUrl,
+                            referer,
+                            UA,
+                            LABEL_QUALITY
+                        )
+                    }
+                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_MASTER)
+                } else {
+                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_DIRECT)
+                }
+            }
+            candidates.distinctBy { it.url }
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     suspend fun resolveTmdbEmbed(
         pageUrl: String,
         referer: String,
         limits: PlaybackTuning.VideoLimits? = null
-    ): DirectStream? = withContext(Dispatchers.IO) {
-        try {
-            val html = get(pageUrl, referer) ?: return@withContext null
-            val host = hostOf(pageUrl)
-            val stream = when {
-                host.endsWith("tukiplay.com") ->
-                    resolveTukiFromHtml(html, pageUrl, limits)
-                        ?: resolveFromHtml(html, pageUrl, referer, limits)
-                host.endsWith("vimeus.com") || host.endsWith("vimeus.net") ->
-                    resolveVimeusFromHtml(html, pageUrl, limits)
-                else -> resolveFromHtml(html, pageUrl, referer, limits)
-            }
-            stream?.let { DirectStream(it, referer, UA) }
-        } catch (_: Throwable) {
-            null
-        }
+    ): DirectStream? = resolveTmdbEmbedAll(pageUrl, referer, limits).firstOrNull()?.let {
+        DirectStream(it.url, it.referer, it.userAgent)
     }
 
     /**
@@ -116,6 +229,11 @@ object NativeHlsResolver {
         if (payload.isBlank()) return null
         val text = normalizeText(payload)
         if (text.contains("#EXT-X-STREAM-INF", true) || text.contains("#EXTM3U", true)) {
+            // Masters with a separate audio rendition must be played through
+            // the master URL: a concrete video variant has no audio tracks.
+            if (hasSeparateAudio(text) && baseUrl.contains(".m3u8", true)) {
+                return baseUrl
+            }
             parseMasterPlaylist(text, baseUrl, limits)?.let { return it }
         }
         val candidates = mutableListOf<String>()
@@ -127,6 +245,79 @@ object NativeHlsResolver {
             .filter { it.startsWith("http", true) && it.contains(".m3u8", true) }
             .distinct()
             .firstOrNull()
+    }
+
+    /**
+     * If [url] is a master HLS playlist, returns the concrete variant URL that
+     * fits the limits; otherwise returns the URL unchanged. Fixing the
+     * rendition avoids adaptive resolution switches that leave green/corrupted
+     * frames on hardware decoders.
+     */
+    internal fun preferConcreteVariant(
+        url: String,
+        referer: String,
+        limits: PlaybackTuning.VideoLimits?
+    ): String {
+        if (!url.contains(".m3u8", true)) return url
+        val fetched = runCatching { getWithFinalUrl(url, referer) }.getOrNull() ?: return url
+        val (playlist, finalUrl) = fetched
+        if (!playlist.contains("#EXT-X-STREAM-INF", true)) return url
+        // A concrete video variant of a master with a separate audio rendition
+        // would play silently. Keep the master so ExoPlayer can load its audio.
+        if (hasSeparateAudio(playlist)) return url
+        // Relative rendition paths must be resolved against the URL after
+        // redirects, otherwise the resulting variant URL does not exist.
+        return parseMasterPlaylist(playlist, finalUrl, limits) ?: url
+    }
+
+    /**
+     * Every rendition advertised by a master playlist, ordered from highest
+     * quality to lowest (resolution first, then bandwidth). Returns an empty
+     * list when [url] is not a readable master playlist. Relative paths are
+     * resolved against the final URL after redirects.
+     */
+    internal fun variantLadder(url: String, referer: String): List<String> {
+        if (!url.contains(".m3u8", true)) return emptyList()
+        val fetched = runCatching { getWithFinalUrl(url, referer) }.getOrNull() ?: return emptyList()
+        val (playlist, finalUrl) = fetched
+        if (!playlist.contains("#EXT-X-STREAM-INF", true)) return emptyList()
+        // Fixed video renditions drop the separate audio track of this master
+        // (the variant playlist only carries video segments). Leave the ladder
+        // empty so the caller plays the master URL and keeps the audio.
+        if (hasSeparateAudio(playlist)) return emptyList()
+        val variants = parseVariants(playlist, finalUrl)
+        if (variants.isEmpty()) return emptyList()
+        return variants
+            .sortedWith(
+                compareByDescending<Variant> { it.width.toLong() * it.height.toLong() }
+                    .thenByDescending { it.bandwidth }
+            )
+            .map { it.url }
+            .distinct()
+    }
+
+    /**
+     * Returns the body plus the final URL after redirects, used to resolve
+     * relative variant paths inside master playlists.
+     */
+    private fun getWithFinalUrl(url: String, referer: String): Pair<String, String>? {
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", UA)
+            .header("Referer", referer)
+            .header("Accept", "application/vnd.apple.mpegurl,application/x-mpegURL,*/*")
+            .get()
+            .build()
+        return try {
+            HttpClients.api.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return null
+                val body = response.body?.bytes() ?: return null
+                if (body.size > 4 * 1024 * 1024) return null
+                body.toString(Charsets.UTF_8) to response.request.url.toString()
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun resolveFromHtml(
@@ -170,12 +361,18 @@ object NativeHlsResolver {
         html: String,
         pageUrl: String,
         limits: PlaybackTuning.VideoLimits?
-    ): String? {
+    ): String? = resolveTukiCandidatesFromHtml(html, pageUrl, limits).firstOrNull()
+
+    private fun resolveTukiCandidatesFromHtml(
+        html: String,
+        pageUrl: String,
+        limits: PlaybackTuning.VideoLimits?
+    ): List<String> {
         val text = normalizeText(html)
-        extractBestVariantFromText(text, pageUrl, limits)?.let { return it }
+        extractBestVariantFromText(text, pageUrl, limits)?.let { return listOf(it) }
         val configJson = PELIX_CONFIG.find(text)?.groupValues?.getOrNull(1)
-            ?: return null
-        val config = runCatching { JSONObject(configJson) }.getOrNull() ?: return null
+            ?: return emptyList()
+        val config = runCatching { JSONObject(configJson) }.getOrNull() ?: return emptyList()
         // TukiPlay's Clean Player (PelixPlay) no longer exposes the stream
         // directly. It resolves servers through a form POST to /edge-data
         // that needs: the base64 server `link`, the page token/validtime and
@@ -189,9 +386,9 @@ object NativeHlsResolver {
         }.getOrDefault("https://tukiplay.com")
         val playerConfig = resolveTukiEdgeData(config, token, base)
         return if (playerConfig != null) {
-            extractPlayable(playerConfig)
+            extractPlayableCandidates(playerConfig)
         } else {
-            legacyTukiFallback(html, config, pageUrl, limits)
+            legacyTukiFallbackCandidates(html, config, pageUrl, limits)
         }
     }
 
@@ -317,19 +514,29 @@ object NativeHlsResolver {
         }
     }
 
-    private fun extractPlayable(edge: JSONObject): String? {
+    /**
+     * Every playable URL returned by /edge-data: first the same-origin proxy
+     * (the one that carries the session cookie), then the raw CDN master.
+     * Keeping both lets the native player switch when one of them stops
+     * answering.
+     */
+    internal fun extractPlayableCandidates(edge: JSONObject): List<String> {
         val stream = edge.optString("stream").trim()
         val cdn = edge.optString("cdn").trim()
-        // Prefer the same-origin proxy; fall back to the raw CDN master.
-        return stream.takeIf { it.startsWith("http", true) } ?: cdn.takeIf { it.startsWith("http", true) }
+        return listOf(stream, cdn)
+            .filter { it.startsWith("http", true) }
+            .distinct()
     }
 
-    private fun legacyTukiFallback(
+    private fun extractPlayable(edge: JSONObject): String? =
+        extractPlayableCandidates(edge).firstOrNull()
+
+    private fun legacyTukiFallbackCandidates(
         html: String,
         config: JSONObject,
         pageUrl: String,
         limits: PlaybackTuning.VideoLimits?
-    ): String? {
+    ): List<String> {
         val playUrls = mutableListOf<String>()
         val langs = config.optJSONObject("langs") ?: config
         val keys = langs.keys()
@@ -337,14 +544,22 @@ object NativeHlsResolver {
             val lang = langs.optJSONObject(keys.next()) ?: continue
             collectPlayUrls(lang, playUrls)
         }
+        val output = mutableListOf<String>()
         for (raw in playUrls.distinct()) {
             val url = resolveUrl(raw, pageUrl)
             if (!url.startsWith("http", true) || url.equals(pageUrl, true)) continue
             val child = get(url, pageUrl) ?: continue
-            extractBestVariantFromText(child, url, limits)?.let { return it }
+            extractBestVariantFromText(child, url, limits)?.let { output += it }
         }
-        return null
+        return output.distinct()
     }
+
+    private fun legacyTukiFallback(
+        html: String,
+        config: JSONObject,
+        pageUrl: String,
+        limits: PlaybackTuning.VideoLimits?
+    ): String? = legacyTukiFallbackCandidates(html, config, pageUrl, limits).firstOrNull()
 
     private fun collectPlayUrls(node: JSONObject, output: MutableList<String>) {
         node.optJSONArray("servers")?.let { servers ->
@@ -392,6 +607,31 @@ object NativeHlsResolver {
         return null
     }
 
+    /**
+     * True when a master playlist keeps audio outside the video variants:
+     * either it declares an audio media rendition with its own URI or its
+     * `EXT-X-STREAM-INF` entries reference an `AUDIO` group. Those masters
+     * must be played as a whole; opening one of their video variants directly
+     * produces a silent picture.
+     */
+    internal fun hasSeparateAudio(master: String): Boolean {
+        val mediaTypeAudio = Regex("""(?i)(?:^|[:,])TYPE\s*=\s*"?AUDIO"?\s*(?:,|$)""")
+        val mediaUri = Regex("""(?i)(?:^|[:,])URI\s*=""")
+        val audioGroup = Regex("""(?i)(?:^|[:,])AUDIO\s*=""")
+        for (raw in master.lineSequence()) {
+            val line = raw.trim()
+            when {
+                line.startsWith("#EXT-X-MEDIA:", true) ->
+                    if (mediaTypeAudio.containsMatchIn(line) && mediaUri.containsMatchIn(line)) {
+                        return true
+                    }
+                line.startsWith("#EXT-X-STREAM-INF", true) ->
+                    if (audioGroup.containsMatchIn(line)) return true
+            }
+        }
+        return false
+    }
+
     internal data class Variant(
         val url: String,
         val bandwidth: Long,
@@ -431,13 +671,14 @@ object NativeHlsResolver {
         limits: PlaybackTuning.VideoLimits?
     ): Variant? {
         if (variants.isEmpty()) return null
+        // Highest resolution first, then highest bandwidth. A high-bitrate
+        // 1080p rendition must never beat an offered 4K/1440p one.
+        val highestQuality = compareBy<Variant>(
+            { it.width.toLong() * it.height.toLong() },
+            { it.bandwidth }
+        )
         if (limits == null) {
-            return variants.maxWithOrNull(
-                compareBy<Variant>(
-                    { it.bandwidth + it.width.toLong() * it.height / 1_000L },
-                    { it.bandwidth }
-                )
-            )
+            return variants.maxWithOrNull(highestQuality)
         }
         fun fits(v: Variant): Boolean {
             if (v.width > 0 && v.width > limits.maxWidth) return false
@@ -447,12 +688,7 @@ object NativeHlsResolver {
         }
         val fitting = variants.filter(::fits)
         if (fitting.isNotEmpty()) {
-            return fitting.maxWithOrNull(
-                compareBy<Variant>(
-                    { it.bandwidth + it.width.toLong() * it.height / 1_000L },
-                    { it.bandwidth }
-                )
-            )
+            return fitting.maxWithOrNull(highestQuality)
         }
         // Nothing fits (for example a 4K-only master): pick the smallest
         // resolution first and then the lowest bitrate so the device has the

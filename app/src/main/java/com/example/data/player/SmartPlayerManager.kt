@@ -138,6 +138,9 @@ class SmartPlayerManager(private val context: Context) {
     // retry with software decoding so a weak/faulty codec never closes the app.
     private var forceFullHdTier: Boolean = false
     private var preferSoftwareDecoder: Boolean = false
+    // Updated from the stream's tracks: software decoding of 4K is never
+    // attempted (it OOMs / crashes the process on TV boxes).
+    private var currentVideoIs4k: Boolean = false
 
     fun isAmbilightFixEnabled(): Boolean =
         context.getSharedPreferences("blooders_tv_prefs", Context.MODE_PRIVATE)
@@ -253,6 +256,13 @@ class SmartPlayerManager(private val context: Context) {
                     }
 
                     override fun onTracksChanged(tracks: Tracks) {
+                        currentVideoIs4k = tracks.groups.any { group ->
+                            group.type == C.TRACK_TYPE_VIDEO &&
+                                (0 until group.length).any { index ->
+                                    val format = group.getTrackFormat(index)
+                                    PlaybackTuning.is4kVideo(format.width, format.height)
+                                }
+                        }
                         checkUnsupportedAudio(tracks)
                     }
 
@@ -395,6 +405,7 @@ class SmartPlayerManager(private val context: Context) {
         useAlternateSource = false
         forceFullHdTier = false
         preferSoftwareDecoder = false
+        currentVideoIs4k = false
         externalLaunchedForUrl = null
         _mp2Audio.value = false
         _errorMessage.value = null
@@ -425,13 +436,17 @@ class SmartPlayerManager(private val context: Context) {
         // unsupported profile...) would otherwise fail on every retry. Step
         // down to 1080p first and then to software decoding.
         if (PlaybackTuning.isDecoderError(error)) {
-            if (!forceFullHdTier && PlaybackTuning.videoLimits(context).fourKCapable) {
+            if (!forceFullHdTier) {
                 forceFullHdTier = true
                 _errorMessage.value = "Ajustando la reproducción a 1080p..."
                 recreatePlayerAt(playedOrStart())
                 return
             }
-            if (!preferSoftwareDecoder) {
+            // Never retry 4K with a software decoder: it can exhaust memory
+            // and close the app. Adaptive 4K streams get one more chance on
+            // the 1080p tier above; a fixed 4K file falls through to the
+            // backup/alternate-source retries and the in-app error message.
+            if (!preferSoftwareDecoder && !currentVideoIs4k) {
                 preferSoftwareDecoder = true
                 _errorMessage.value = "Usando decodificador por software..."
                 recreatePlayerAt(playedOrStart())

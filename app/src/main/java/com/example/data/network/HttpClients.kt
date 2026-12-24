@@ -56,6 +56,20 @@ object HttpClients {
             .build()
     }
 
+    /**
+     * Long-lived client for the native HLS player (playlists and segments).
+     * IPv4-first DNS avoids TV boxes hanging on broken IPv6 routes, and no
+     * global call timeout is set because a large segment can legitimately take
+     * a while; the read timeout detects truly dead connections instead.
+     */
+    val stream: OkHttpClient by lazy {
+        baseBuilder()
+            .connectTimeout(12, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .writeTimeout(15, TimeUnit.SECONDS)
+            .build()
+    }
+
     val suggestions: OkHttpClient by lazy {
         baseBuilder()
             .connectTimeout(8, TimeUnit.SECONDS)

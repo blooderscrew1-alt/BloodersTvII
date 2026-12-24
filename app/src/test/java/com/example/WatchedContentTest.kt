@@ -258,6 +258,7 @@ class WatchedContentTest {
     fun `search poster size is persisted`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val repository = IptvRepository(context)
+        waitForLoad(repository)
         repository.setSearchPosterScale(0.8f)
 
         assertEquals(0.8f, repository.searchPosterScale.value, 0.001f)

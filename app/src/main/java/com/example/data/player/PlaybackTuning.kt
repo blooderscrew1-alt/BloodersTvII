@@ -34,6 +34,8 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 @OptIn(UnstableApi::class)
 object PlaybackTuning {
 
+    const val PREF_NATIVE_MAX_QUALITY = "native_max_quality"
+
     data class VideoLimits(
         val maxWidth: Int,
         val maxHeight: Int,
@@ -61,6 +63,35 @@ object PlaybackTuning {
 
     /** 1080p limit for boxes that cannot decode 4K (or are memory constrained). */
     private const val FULL_HD_MAX_BITRATE = 16_000_000
+
+    /**
+     * Maximum-quality limits for the native player option. High enough for any
+     * real HLS rendition (8K, high-bitrate 4K, 120 fps) without using extreme
+     * Int.MAX_VALUE constraints that can confuse ExoPlayer's track selector,
+     * so the resolver and player always pick the highest quality offered by
+     * the stream links, exactly like the original embed. If the device cannot
+     * decode that rendition, NativeHlsActivity still steps down to
+     * 1080p/software on a decoder error instead of closing the app.
+     */
+    private val MAX_QUALITY_LIMITS = VideoLimits(
+        maxWidth = 7680,
+        maxHeight = 4320,
+        maxBitrate = 500_000_000,
+        maxFrameRate = 120,
+        fourKCapable = true
+    )
+
+    fun maxQualityLimits(): VideoLimits = MAX_QUALITY_LIMITS
+
+    /**
+     * Limits used by the native player for every video source. Native playback
+     * must match the quality of the original embed, so the per-device cap is
+     * never applied here: the stream's highest offered variant is always
+     * selected. The legacy [PREF_NATIVE_MAX_QUALITY] preference is kept only
+     * for settings backup compatibility and is intentionally ignored.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    fun nativePlayerLimits(context: Context): VideoLimits = maxQualityLimits()
 
     fun videoLimits(context: Context): VideoLimits {
         val manager = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
@@ -119,7 +150,8 @@ object PlaybackTuning {
      */
     fun trackSelector(
         context: Context,
-        limits: VideoLimits = videoLimits(context)
+        limits: VideoLimits = videoLimits(context),
+        allowVideoAdaptation: Boolean = false
     ): DefaultTrackSelector {
         val selector = DefaultTrackSelector(context)
         selector.setParameters(
@@ -131,17 +163,30 @@ object PlaybackTuning {
                 // anyway instead of disabling video and showing a black screen.
                 .setExceedVideoConstraintsIfNecessary(true)
                 .setExceedRendererCapabilitiesIfNecessary(true)
-                // Keep hardware decoding: a software 4K decoder can never keep
-                // up in real time, and switching codecs mid-stream causes a
-                // visible stall, so mixed-mime adaptation stays disabled.
-                .setAllowVideoNonSeamlessAdaptiveness(true)
+                // By default only seamless renditions (same codec/resolution)
+                // may switch mid-playback. Re-initialising MediaCodec for
+                // another resolution/codec is what produced periodic green or
+                // corrupted frames on several TV boxes.
+                //
+                // The native player enables [allowVideoAdaptation] when it
+                // plays an adaptive master (for example HLS masters whose
+                // audio is a separate rendition): with this disabled ExoPlayer
+                // locks to the highest rendition and, if the connection cannot
+                // sustain it, stays buffering forever instead of stepping down
+                // to a lower resolution.
+                .setAllowVideoNonSeamlessAdaptiveness(allowVideoAdaptation)
+                // Mixed codec adaptation stays disabled: switching codecs at
+                // runtime is the riskiest case for MediaCodec re-init.
+                .setAllowVideoMixedMimeTypeAdaptiveness(false)
         )
         return selector
     }
 
     /**
-     * Hardware decoders first, then the platform default order. Without this
-     * some sticks pick a software decoder listed early and drop frames.
+     * Hardware decoders first, then the platform default order. The vendor's
+     * own order inside each group is kept (stable sort): reordering decoders
+     * alphabetically could pick a secondary/legacy decoder that outputs green
+     * or blocky frames on some Amlogic/Allwinner boxes.
      *
      * [preferSoftware] is the emergency fallback used when the hardware
      * decoder rejects a stream: a slow software picture is preferable to the
@@ -149,25 +194,38 @@ object PlaybackTuning {
      */
     fun codecSelector(preferSoftware: Boolean = false): MediaCodecSelector =
         MediaCodecSelector { mimeType, secure, tunneling ->
-            MediaCodecSelector.DEFAULT
+            val infos = MediaCodecSelector.DEFAULT
                 .getDecoderInfos(mimeType, secure, tunneling)
-                .sortedWith(
-                    compareBy(
-                        {
-                            val software = !it.hardwareAccelerated
-                            if (preferSoftware) {
-                                if (software) 0 else 1
-                            } else {
-                                if (software) 1 else 0
-                            }
-                        },
-                        { it.name }
-                    )
-                )
+            // Never let ExoPlayer's automatic decoder fallback drop a 4K video
+            // to a software decoder: CPU decoding of 4K HEVC/AV1 exhausts
+            // memory and crashes the process on TV boxes. Normal playback only
+            // offers hardware video decoders; software is used only on the
+            // explicit fallback retry (preferSoftware = true, never for 4K).
+            val candidates = if (!preferSoftware &&
+                mimeType.startsWith("video/", ignoreCase = true)
+            ) {
+                infos.filter { it.hardwareAccelerated }
+            } else {
+                infos
+            }
+            // sortedBy is stable: only the hardware/software partition changes.
+            candidates.sortedBy { info ->
+                val software = !info.hardwareAccelerated
+                if (preferSoftware) {
+                    if (software) 0 else 1
+                } else {
+                    if (software) 1 else 0
+                }
+            }
         }
+
+    /** True when a track uses 4K dimensions (UHD or DCI 4K). */
+    fun is4kVideo(width: Int, height: Int): Boolean =
+        width >= UHD_WIDTH || height >= UHD_HEIGHT
 
     /** True when a playback failure comes from the video decoder/codec itself. */
     fun isDecoderError(error: PlaybackException): Boolean = when (error.errorCode) {
+        PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
         PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
         PlaybackException.ERROR_CODE_DECODING_FAILED,
         PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED,

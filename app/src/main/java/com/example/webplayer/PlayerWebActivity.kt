@@ -113,6 +113,7 @@ import androidx.webkit.WebViewFeature
 import com.example.BuildConfig
 import com.example.extensions.ExtensionEngine
 import com.example.data.nativeplayer.NativeHlsResolver
+import com.example.data.nativeplayer.NativeStreamCandidate
 import com.example.data.nativeplayer.UnlimplayResolver
 import com.example.data.player.PlaybackTuning
 import com.example.data.tmdbembed.TmdbEmbedConfigStore
@@ -584,45 +585,32 @@ class PlayerWebActivity : ComponentActivity() {
             isLoading = false
         } else {
             val tmdbSourceForNative = tmdbNativeSource
-            val videoLimits = PlaybackTuning.videoLimits(applicationContext)
+            val videoLimits = PlaybackTuning.nativePlayerLimits(applicationContext)
             if (tmdbSourceForNative != null) {
                 // FacilitoPlay, MovieMaster and TukiPlay: honour the exact
                 // per-source setting even if playback did not start from the
-                // detail screen. Only fall back to the iframe when no direct
-                // stream could be resolved.
+                // detail screen. Every resolved stream is forwarded so the
+                // native player can fail over automatically; only fall back
+                // to the iframe when no direct stream could be resolved.
                 lifecycleScope.launch {
                     isLoading = true
                     loadProgress = 5
                     val direct = withContext(Dispatchers.IO) {
-                        NativeHlsResolver.resolveTmdbEmbed(
+                        NativeHlsResolver.resolveTmdbEmbedAll(
                             startUrl,
                             tmdbSourceForNative.baseUrl + "/",
                             videoLimits
                         )
                     }
                     if (!isFinishing && !isDestroyed) {
-                        if (direct != null) {
-                            startActivity(
-                                Intent(
-                                    this@PlayerWebActivity,
-                                    com.example.player.NativeHlsActivity::class.java
-                                )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_URL,
-                                        direct.url
-                                    )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_TITLE,
-                                        pageTitle
-                                    )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_REFERER,
-                                        direct.referer
-                                    )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_USER_AGENT,
-                                        direct.userAgent
-                                    )
+                        if (direct.isNotEmpty()) {
+                            com.example.player.NativeHlsActivity.launch(
+                                this@PlayerWebActivity,
+                                direct,
+                                pageTitle,
+                                refreshPage = startUrl,
+                                refreshReferer = tmdbSourceForNative.baseUrl + "/",
+                                refreshMode = com.example.player.NativeHlsActivity.REFRESH_TMDB
                             )
                             finish()
                         } else {
@@ -646,30 +634,16 @@ class PlayerWebActivity : ComponentActivity() {
                 lifecycleScope.launch {
                     isLoading = true
                     loadProgress = 5
-                    val native = UnlimplayResolver.resolve(startUrl, videoLimits)
+                    val native = UnlimplayResolver.resolveCandidates(startUrl, videoLimits)
+                        .map { NativeStreamCandidate(it.url, it.referer, it.userAgent, it.label) }
                     if (!isFinishing && !isDestroyed) {
-                        if (native != null) {
-                            startActivity(
-                                Intent(
-                                    this@PlayerWebActivity,
-                                    com.example.player.NativeHlsActivity::class.java
-                                )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_URL,
-                                        native.url
-                                    )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_TITLE,
-                                        pageTitle
-                                    )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_REFERER,
-                                        native.referer
-                                    )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_USER_AGENT,
-                                        native.userAgent
-                                    )
+                        if (native.isNotEmpty()) {
+                            com.example.player.NativeHlsActivity.launch(
+                                this@PlayerWebActivity,
+                                native,
+                                pageTitle,
+                                refreshPage = startUrl,
+                                refreshMode = com.example.player.NativeHlsActivity.REFRESH_UNLIMPLAY
                             )
                             finish()
                         } else {
@@ -684,16 +658,14 @@ class PlayerWebActivity : ComponentActivity() {
                     (isVimeusHost(startUrl) && !vimeusEmbedMode))
             ) {
                 lifecycleScope.launch {
-                    val nativeUrl = NativeHlsResolver.resolve(startUrl, videoLimits)
-                    if (nativeUrl != null && !isFinishing) {
-                        startActivity(
-                            Intent(this@PlayerWebActivity, com.example.player.NativeHlsActivity::class.java)
-                                .putExtra(com.example.player.NativeHlsActivity.EXTRA_URL, nativeUrl)
-                                .putExtra(com.example.player.NativeHlsActivity.EXTRA_TITLE, pageTitle)
-                                .putExtra(
-                                    com.example.player.NativeHlsActivity.EXTRA_REFERER,
-                                    startUrl.substringBefore("/e/").trimEnd('/') + "/"
-                                )
+                    val nativeCandidates = NativeHlsResolver.resolveAll(startUrl, videoLimits)
+                    if (nativeCandidates.isNotEmpty() && !isFinishing) {
+                        com.example.player.NativeHlsActivity.launch(
+                            this@PlayerWebActivity,
+                            nativeCandidates,
+                            pageTitle,
+                            refreshPage = startUrl,
+                            refreshMode = com.example.player.NativeHlsActivity.REFRESH_GENERIC
                         )
                         finish()
                     } else {
@@ -704,30 +676,13 @@ class PlayerWebActivity : ComponentActivity() {
                         val fallback = if (isVimeusHost(startUrl)) {
                             resolveVimeusFallback(startUrl)
                         } else {
-                            null
+                            emptyList()
                         }
-                        if (fallback != null && !isFinishing) {
-                            startActivity(
-                                Intent(
-                                    this@PlayerWebActivity,
-                                    com.example.player.NativeHlsActivity::class.java
-                                )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_URL,
-                                        fallback.url
-                                    )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_TITLE,
-                                        pageTitle
-                                    )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_REFERER,
-                                        fallback.referer
-                                    )
-                                    .putExtra(
-                                        com.example.player.NativeHlsActivity.EXTRA_USER_AGENT,
-                                        fallback.userAgent
-                                    )
+                        if (fallback.isNotEmpty() && !isFinishing) {
+                            com.example.player.NativeHlsActivity.launch(
+                                this@PlayerWebActivity,
+                                fallback,
+                                pageTitle
                             )
                             finish()
                         } else {
@@ -758,17 +713,17 @@ class PlayerWebActivity : ComponentActivity() {
      */
     private suspend fun resolveVimeusFallback(
         pageUrl: String
-    ): UnlimplayResolver.NativeStream? {
+    ): List<NativeStreamCandidate> {
         return withContext(Dispatchers.IO) {
             val uri = runCatching { android.net.Uri.parse(pageUrl) }.getOrNull()
-                ?: return@withContext null
+                ?: return@withContext emptyList()
             val path = uri.path.orEmpty()
             val movie = path.startsWith("/e/movie")
             val series = path.startsWith("/e/serie") || path.startsWith("/e/anime")
-            if (!movie && !series) return@withContext null
+            if (!movie && !series) return@withContext emptyList()
             val tmdbId = uri.getQueryParameter("tmdb")?.toLongOrNull()
                 ?: findTmdbId(uri.getQueryParameter("imdb"))
-                ?: return@withContext null
+                ?: return@withContext emptyList()
             val season = uri.getQueryParameter("se")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
             val episode = uri.getQueryParameter("ep")?.toIntOrNull()?.coerceAtLeast(1) ?: 1
             val unlimUrl = if (movie) {
@@ -776,10 +731,10 @@ class PlayerWebActivity : ComponentActivity() {
             } else {
                 "https://unlimplay.com/f/embed/tv/$tmdbId/$season/$episode"
             }
-            UnlimplayResolver.resolve(
+            UnlimplayResolver.resolveCandidates(
                 unlimUrl,
-                PlaybackTuning.videoLimits(applicationContext)
-            )
+                PlaybackTuning.nativePlayerLimits(applicationContext)
+            ).map { NativeStreamCandidate(it.url, it.referer, it.userAgent, it.label) }
         }
     }
 
@@ -793,23 +748,12 @@ class PlayerWebActivity : ComponentActivity() {
         if (!vimeusEmbedMode || vimeusFallbackTried) return
         vimeusFallbackTried = true
         lifecycleScope.launch {
-            val fallback = resolveVimeusFallback(startUrl) ?: return@launch
-            if (isFinishing || isDestroyed) return@launch
-            startActivity(
-                Intent(
-                    this@PlayerWebActivity,
-                    com.example.player.NativeHlsActivity::class.java
-                )
-                    .putExtra(com.example.player.NativeHlsActivity.EXTRA_URL, fallback.url)
-                    .putExtra(com.example.player.NativeHlsActivity.EXTRA_TITLE, pageTitle)
-                    .putExtra(
-                        com.example.player.NativeHlsActivity.EXTRA_REFERER,
-                        fallback.referer
-                    )
-                    .putExtra(
-                        com.example.player.NativeHlsActivity.EXTRA_USER_AGENT,
-                        fallback.userAgent
-                    )
+            val fallback = resolveVimeusFallback(startUrl)
+            if (fallback.isEmpty() || isFinishing || isDestroyed) return@launch
+            com.example.player.NativeHlsActivity.launch(
+                this@PlayerWebActivity,
+                fallback,
+                pageTitle
             )
             finish()
         }

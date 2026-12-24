@@ -2,6 +2,8 @@ package com.example.data.nativeplayer
 
 import com.example.data.player.PlaybackTuning
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeHlsResolverM3u8Test {
@@ -66,6 +68,45 @@ class NativeHlsResolverM3u8Test {
     }
 
     @Test
+    fun masterWithSeparateAudioIsNotReducedToAVideoVariant() {
+        val master = """
+            #EXTM3U
+            #EXT-X-VERSION:4
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="Espanol",LANGUAGE="es",DEFAULT=YES,AUTOSELECT=YES,URI="720.mp4/index-a1.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=2430636,RESOLUTION=1728x720,CODECS="avc1.640028,mp4a.40.2",AUDIO="aud"
+            720.mp4/index-v1.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=1215526,RESOLUTION=1152x480,CODECS="avc1.64001f,mp4a.40.2",AUDIO="aud"
+            480.mp4/index-v1.m3u8
+        """.trimIndent()
+
+        val result = NativeHlsResolver.extractBestVariantFromText(
+            master,
+            "https://cdn.example.com/master.m3u8"
+        )
+
+        assertEquals("https://cdn.example.com/master.m3u8", result)
+    }
+
+    @Test
+    fun separateAudioDetection() {
+        val separate = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",DEFAULT=YES,URI="audio.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720,AUDIO="aud"
+            video.m3u8
+        """.trimIndent()
+        val muxed = """
+            #EXTM3U
+            #EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",URI="subs.m3u8"
+            #EXT-X-STREAM-INF:BANDWIDTH=2400000,RESOLUTION=1280x720,CODECS="avc1.64001f,mp4a.40.2"
+            video.m3u8
+        """.trimIndent()
+
+        assertTrue(NativeHlsResolver.hasSeparateAudio(separate))
+        assertFalse(NativeHlsResolver.hasSeparateAudio(muxed))
+    }
+
+    @Test
     fun payloadWithoutHlsReturnsNull() {
         val result = NativeHlsResolver.extractBestVariantFromText(
             "<html><body>No stream here</body></html>",
@@ -115,6 +156,24 @@ class NativeHlsResolverM3u8Test {
         )
 
         assertEquals("https://cdn.example.com/uhd.m3u8", result)
+    }
+
+    @Test
+    fun highestResolutionWinsEvenWithLowerBandwidthThanFullHd() {
+        val master = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=25000000,RESOLUTION=1920x1080
+            https://cdn.example.com/fhd-high-bitrate.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=12000000,RESOLUTION=2560x1440
+            https://cdn.example.com/qhd.m3u8
+        """.trimIndent()
+
+        val result = NativeHlsResolver.extractBestVariantFromText(
+            master,
+            "https://site.example.com/master.m3u8"
+        )
+
+        assertEquals("https://cdn.example.com/qhd.m3u8", result)
     }
 
     @Test

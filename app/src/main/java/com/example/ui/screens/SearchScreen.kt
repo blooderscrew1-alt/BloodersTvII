@@ -862,7 +862,7 @@ fun SearchScreen(
             },
             placeholder = {
                 Text(
-                    "Buscar en IPTV, NSRPlay, Vimeus, Unlimplay y MovieMaster...",
+                    "Buscar en IPTV, Vimeus, Unlimplay y MovieMaster...",
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
