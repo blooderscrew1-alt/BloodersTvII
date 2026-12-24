@@ -30,8 +30,11 @@ object NovatvCatalogCache {
         if (!force && fresh && flow.value.rows.isNotEmpty()) return
         if (flow.value.isLoading) return
 
+        // Conserva las filas visibles mientras se refresca: vaciarlas obligaba
+        // a recomponer toda la pantalla con esqueletos y, si la red fallaba,
+        // el catálogo desaparecía hasta el siguiente intento.
         flow.value = flow.value.copy(
-            rows = if (force) flow.value.rows else emptyList(),
+            rows = flow.value.rows,
             isLoading = true,
             error = null
         )
@@ -55,12 +58,13 @@ object NovatvCatalogCache {
                     )
                 }
             } catch (e: Throwable) {
+                // No se toca loadedAt: si había filas en caché siguen siendo
+                // válidas y el siguiente ensureLoaded reintenta el refresco.
                 flow.value = flow.value.copy(
                     rows = flow.value.rows,
                     isLoading = false,
                     error = e.message?.takeIf { it.isNotBlank() }
-                        ?: "No se pudo cargar el catálogo de Magis.",
-                    loadedAt = System.currentTimeMillis()
+                        ?: "No se pudo cargar el catálogo de Magis."
                 )
             }
         }

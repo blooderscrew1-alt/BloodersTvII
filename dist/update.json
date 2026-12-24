@@ -1,0 +1,8 @@
+{
+  "versionCode": 133,
+  "versionName": "3.30",
+  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.30.apk",
+  "sha256": "f98775ceda49984a9bac785174be7cb84630e9be1cbafb28b63d91314696d8b8",
+  "sizeBytes": 12837882,
+  "notes": "Actualizador integrado en Ajustes: comprueba, descarga y verifica (SHA-256) nuevas versiones desde GitHub e instala el APK sin salir de la app. Rendimiento: la sincronizacion con el launcher ya no recompone la raiz (reproductor incluido) cada 3 s, los catalogos conservan sus filas al refrescar o fallar la red, los repositorios de catalogo se reutilizan y la agrupacion de series cachea tambien por tamano. Reproduccion 4K y correcciones de 3.29 incluidas."
+}

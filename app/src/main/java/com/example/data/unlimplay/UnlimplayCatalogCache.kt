@@ -17,6 +17,15 @@ object UnlimplayCatalogCache {
     private val states = mutableMapOf<UnlimplayType, MutableStateFlow<UnlimplayCatalogUiState>>()
     private val fingerprints = mutableMapOf<UnlimplayType, String>()
 
+    // Un solo repositorio por proceso: antes se creaba uno nuevo en cada
+    // ensureLoaded/loadMore y se perdía su caché de episodios en memoria.
+    private var sharedRepository: UnlimplayRepository? = null
+
+    private fun repository(context: Context): UnlimplayRepository =
+        sharedRepository ?: UnlimplayRepository(context.applicationContext).also {
+            sharedRepository = it
+        }
+
     private fun flowFor(type: UnlimplayType): MutableStateFlow<UnlimplayCatalogUiState> =
         states.getOrPut(type) { MutableStateFlow(UnlimplayCatalogUiState()) }
 
@@ -24,7 +33,7 @@ object UnlimplayCatalogCache {
 
     @Synchronized
     fun ensureLoaded(context: Context, type: UnlimplayType, force: Boolean = false) {
-        val repository = UnlimplayRepository(context.applicationContext)
+        val repository = repository(context)
         val flow = flowFor(type)
         val fingerprint = repository.configFingerprint()
         val sameSource = fingerprint == fingerprints[type]
@@ -66,7 +75,7 @@ object UnlimplayCatalogCache {
         val flow = flowFor(type)
         val current = flow.value
         if (current.isLoading || !current.hasNext || current.items.isEmpty()) return
-        val repository = UnlimplayRepository(context.applicationContext)
+        val repository = repository(context)
         flow.value = current.copy(isLoading = true, error = null)
 
         scope.launch {

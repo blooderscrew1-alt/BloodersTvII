@@ -75,66 +75,14 @@ class MainActivity : ComponentActivity() {
         setContent {
             val themeAccent by repository.themeAccent.collectAsState()
             val primaryColor = Color(themeAccent.primaryHex)
-            val contentLoaded by repository.isContentLoaded.collectAsState()
-            val launcherHistory by repository.history.collectAsState()
-            val launcherItems by repository.visibleItems.collectAsState()
-            val launcherFavorites by repository.favorites.collectAsState()
-            val vimeusHistory by repository.vimeusHistory.collectAsState()
-            val unlimplayHistory by repository.unlimplayHistory.collectAsState()
-            val webHistory = remember(vimeusHistory, unlimplayHistory) {
-                TvWebHistory.entries(vimeusHistory, unlimplayHistory)
-            }
-            val launcherSyncEnabled by repository.tvLauncherSyncEnabled.collectAsState()
-            val launcherLiveRowEnabled by repository.tvLauncherLiveRowEnabled.collectAsState()
-            val launcherFavoritesRowEnabled by repository.tvLauncherFavoritesRowEnabled.collectAsState()
             val pendingDeepLink by deepLinkId.collectAsState()
             val pendingDeepLinkNonce by deepLinkNonce.collectAsState()
 
-            // Observe the list without collecting it into Compose state: a
-            // favourite toggle used to recompose the whole app root just to
-            // warm a cache.
-            LaunchedEffect(contentLoaded) {
-                if (!contentLoaded) return@LaunchedEffect
-                snapshotFlow { repository.visibleItems.value }
-                    .distinctUntilChanged()
-                    .collect { items ->
-                        if (items.isNotEmpty()) {
-                            withContext(Dispatchers.Default) {
-                                IptvSeriesGrouping.groupCached(items)
-                            }
-                        }
-                    }
-            }
-
-            // Keep the Android TV launcher rows fresh. The delay debounces the
-            // bursts of history writes produced while seeking in the player.
-            LaunchedEffect(
-                contentLoaded,
-                launcherSyncEnabled,
-                launcherLiveRowEnabled,
-                launcherFavoritesRowEnabled,
-                launcherHistory,
-                launcherItems,
-                launcherFavorites,
-                webHistory
-            ) {
-                if (!contentLoaded) return@LaunchedEffect
-                delay(700)
-                withContext(Dispatchers.IO) {
-                    TvLauncherSync.sync(
-                        context = applicationContext,
-                        history = launcherHistory,
-                        items = launcherItems,
-                        favorites = launcherFavorites,
-                        options = TvLauncherSyncOptions(
-                            enabled = launcherSyncEnabled,
-                            liveRowEnabled = launcherLiveRowEnabled,
-                            favoritesRowEnabled = launcherFavoritesRowEnabled
-                        ),
-                        webHistory = webHistory
-                    )
-                }
-            }
+            // La sincronización con el launcher y el precalentado de series se
+            // aíslan en su propio composable: el historial se escribe cada 3 s
+            // durante la reproducción y antes eso recomponía la raíz entera
+            // (incluido el reproductor a pantalla completa).
+            LauncherSyncEffect(repository)
 
             MyApplicationTheme {
                 MainApp(
@@ -170,6 +118,76 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
         if (::playerManager.isInitialized) {
             playerManager.releasePlayer()
+        }
+    }
+}
+
+/**
+ * Efectos secundarios que dependen del historial, favoritos y catálogo.
+ *
+ * Vive fuera de la raíz para que las actualizaciones frecuentes del historial
+ * (una cada 3 s mientras se reproduce un VOD) solo recompongan este nodo sin
+ * interfaz y no la pantalla que está debajo.
+ */
+@Composable
+private fun LauncherSyncEffect(repository: IptvRepository) {
+    val appContext = LocalContext.current.applicationContext
+    val contentLoaded by repository.isContentLoaded.collectAsState()
+    val launcherHistory by repository.history.collectAsState()
+    val launcherItems by repository.visibleItems.collectAsState()
+    val launcherFavorites by repository.favorites.collectAsState()
+    val vimeusHistory by repository.vimeusHistory.collectAsState()
+    val unlimplayHistory by repository.unlimplayHistory.collectAsState()
+    val webHistory = remember(vimeusHistory, unlimplayHistory) {
+        TvWebHistory.entries(vimeusHistory, unlimplayHistory)
+    }
+    val launcherSyncEnabled by repository.tvLauncherSyncEnabled.collectAsState()
+    val launcherLiveRowEnabled by repository.tvLauncherLiveRowEnabled.collectAsState()
+    val launcherFavoritesRowEnabled by repository.tvLauncherFavoritesRowEnabled.collectAsState()
+
+    // Observe the list without collecting it into Compose state: a
+    // favourite toggle used to recompose the whole app root just to
+    // warm a cache.
+    LaunchedEffect(contentLoaded) {
+        if (!contentLoaded) return@LaunchedEffect
+        snapshotFlow { repository.visibleItems.value }
+            .distinctUntilChanged()
+            .collect { items ->
+                if (items.isNotEmpty()) {
+                    withContext(Dispatchers.Default) {
+                        IptvSeriesGrouping.groupCached(items)
+                    }
+                }
+            }
+    }
+
+    // Keep the Android TV launcher rows fresh. The delay debounces the
+    // bursts of history writes produced while seeking in the player.
+    LaunchedEffect(
+        contentLoaded,
+        launcherSyncEnabled,
+        launcherLiveRowEnabled,
+        launcherFavoritesRowEnabled,
+        launcherHistory,
+        launcherItems,
+        launcherFavorites,
+        webHistory
+    ) {
+        if (!contentLoaded) return@LaunchedEffect
+        delay(700)
+        withContext(Dispatchers.IO) {
+            TvLauncherSync.sync(
+                context = appContext,
+                history = launcherHistory,
+                items = launcherItems,
+                favorites = launcherFavorites,
+                options = TvLauncherSyncOptions(
+                    enabled = launcherSyncEnabled,
+                    liveRowEnabled = launcherLiveRowEnabled,
+                    favoritesRowEnabled = launcherFavoritesRowEnabled
+                ),
+                webHistory = webHistory
+            )
         }
     }
 }

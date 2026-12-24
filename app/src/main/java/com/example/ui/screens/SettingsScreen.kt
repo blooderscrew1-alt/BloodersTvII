@@ -73,6 +73,8 @@ import com.example.data.repository.IptvRepository
 import com.example.data.tv.TvLauncherSync
 import com.example.data.tv.TvLauncherSyncOptions
 import com.example.ui.components.ExternalPlayerPickerDialog
+import com.example.ui.components.UpdateSettingsCard
+import com.example.ui.components.rememberUpdateController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -109,6 +111,9 @@ fun SettingsScreen(
 
     var selectedSection by rememberSaveable { mutableIntStateOf(0) }
     val playbackSummary = remember(context) { PlaybackTuning.summary(context) }
+    // El controlador vive lo que vive Ajustes: cancelar su ámbito al salir
+    // evita descargas o comprobaciones huérfanas.
+    val updateController = rememberUpdateController()
 
     Box(
         modifier = modifier
@@ -831,6 +836,13 @@ fun SettingsScreen(
                     Text("Borrar Todo el Historial de Vista", fontSize = 12.sp)
                 }
             }
+        }
+
+        item {
+            UpdateSettingsCard(
+                controller = updateController,
+                primaryColor = primaryColor
+            )
         }
 
         item {

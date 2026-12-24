@@ -21,6 +21,15 @@ object VimeusCatalogCache {
     private val states = mutableMapOf<VimeusType, MutableStateFlow<VimeusCatalogUiState>>()
     private val fingerprints = mutableMapOf<VimeusType, String>()
 
+    // Un solo repositorio por proceso: antes se creaba uno nuevo en cada
+    // ensureLoaded/loadMore y se perdía su caché de episodios en memoria.
+    private var sharedRepository: VimeusRepository? = null
+
+    private fun repository(context: Context): VimeusRepository =
+        sharedRepository ?: VimeusRepository(context.applicationContext).also {
+            sharedRepository = it
+        }
+
     private fun flowFor(type: VimeusType): MutableStateFlow<VimeusCatalogUiState> =
         states.getOrPut(type) { MutableStateFlow(VimeusCatalogUiState()) }
 
@@ -28,7 +37,7 @@ object VimeusCatalogCache {
 
     @Synchronized
     fun ensureLoaded(context: Context, type: VimeusType, force: Boolean = false) {
-        val repository = VimeusRepository(context.applicationContext)
+        val repository = repository(context)
         val flow = flowFor(type)
         val fingerprint = repository.configFingerprint()
         val sameSource = fingerprint == fingerprints[type]
@@ -70,7 +79,7 @@ object VimeusCatalogCache {
         val flow = flowFor(type)
         val current = flow.value
         if (current.isLoading || !current.hasNext || current.items.isEmpty()) return
-        val repository = VimeusRepository(context.applicationContext)
+        val repository = repository(context)
         flow.value = current.copy(isLoading = true, error = null)
 
         scope.launch {

@@ -38,12 +38,21 @@ object NsrPlayCatalogCache {
     private var movieFingerprint: String = ""
     private var seriesFingerprint: String = ""
 
+    // Un solo repositorio por proceso: antes se creaba uno nuevo en cada
+    // ensureLoaded/loadMore y se perdía su caché de búsquedas en memoria.
+    private var sharedRepository: NsrPlayRepository? = null
+
+    private fun repository(context: Context): NsrPlayRepository =
+        sharedRepository ?: NsrPlayRepository(context.applicationContext).also {
+            sharedRepository = it
+        }
+
     fun state(type: NsrMediaType): StateFlow<NsrCatalogUiState> =
         if (type == NsrMediaType.MOVIE) movieState.asStateFlow() else seriesState.asStateFlow()
 
     @Synchronized
     fun ensureLoaded(context: Context, type: NsrMediaType, force: Boolean = false) {
-        val repository = NsrPlayRepository(context.applicationContext)
+        val repository = repository(context)
         val flow = if (type == NsrMediaType.MOVIE) movieState else seriesState
         val fingerprint = repository.configFingerprint()
         val cachedFingerprint = if (type == NsrMediaType.MOVIE) movieFingerprint else seriesFingerprint
@@ -93,7 +102,7 @@ object NsrPlayCatalogCache {
         val current = flow.value
         if (current.isLoading || !current.hasNextPage || current.items.isEmpty()) return
 
-        val repository = NsrPlayRepository(context.applicationContext)
+        val repository = repository(context)
         flow.value = current.copy(isLoading = true, error = null)
 
         scope.launch {

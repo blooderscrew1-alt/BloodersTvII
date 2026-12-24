@@ -152,6 +152,7 @@ object IptvSeriesGrouping {
     }
 
     private var cachedFingerprint: Int = 0
+    private var cachedSize: Int = -1
     private var cachedGroups: List<IptvSeries> = emptyList()
     private var cachedList: List<PlaylistItem>? = null
 
@@ -167,13 +168,17 @@ object IptvSeriesGrouping {
         val cached = cachedList
         if (cached === items && cachedGroups.isNotEmpty()) return cachedGroups
         val fingerprint = items.hashCode()
-        if (fingerprint == cachedFingerprint && cachedGroups.isNotEmpty()) {
+        if (fingerprint == cachedFingerprint &&
+            items.size == cachedSize &&
+            cachedGroups.isNotEmpty()
+        ) {
             cachedList = items
             return cachedGroups
         }
         val result = group(items)
         cachedList = items
         cachedFingerprint = fingerprint
+        cachedSize = items.size
         cachedGroups = result
         return result
     }
