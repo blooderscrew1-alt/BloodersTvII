@@ -74,4 +74,118 @@ class PlaybackTuningTest {
         assertEquals(60, limits.maxFrameRate)
         assertTrue(limits.maxBitrate >= 12_000_000)
     }
+
+    @Test
+    fun `load control caps 4k sample memory even with a 45 second time window`() {
+        val policy = PlaybackTuning.loadControlPolicy(
+            maxMemoryBytes = 512L * 1024 * 1024,
+            lowRam = false,
+            minBufferMs = 15_000,
+            maxBufferMs = 45_000,
+            playbackBufferMs = 1_200,
+            afterRebufferMs = 3_000
+        )
+        assertEquals(15_000, policy.minBufferMs)
+        assertEquals(45_000, policy.maxBufferMs)
+        assertTrue(policy.targetBufferBytes <= 64 * 1024 * 1024)
+        assertTrue(policy.targetBufferBytes <= (512L * 1024 * 1024 / 8).toInt())
+        assertTrue(policy.backBufferMs <= 10_000)
+    }
+
+    @Test
+    fun `low ram devices get a much smaller buffer budget`() {
+        val normal = PlaybackTuning.loadControlPolicy(
+            maxMemoryBytes = 512L * 1024 * 1024,
+            lowRam = false,
+            minBufferMs = 15_000,
+            maxBufferMs = 45_000,
+            playbackBufferMs = 1_200
+        )
+        val lowRam = PlaybackTuning.loadControlPolicy(
+            maxMemoryBytes = 512L * 1024 * 1024,
+            lowRam = true,
+            minBufferMs = 8_000,
+            maxBufferMs = 25_000,
+            playbackBufferMs = 1_200
+        )
+        assertTrue(lowRam.targetBufferBytes <= 24 * 1024 * 1024)
+        assertTrue(lowRam.targetBufferBytes < normal.targetBufferBytes)
+        assertTrue(lowRam.backBufferMs < normal.backBufferMs)
+    }
+
+    @Test
+    fun `buffer budget scales down on small heaps but never reaches zero`() {
+        val tiny = PlaybackTuning.loadControlPolicy(
+            maxMemoryBytes = 64L * 1024 * 1024,
+            lowRam = false,
+            minBufferMs = 15_000,
+            maxBufferMs = 45_000,
+            playbackBufferMs = 1_200
+        )
+        assertTrue(tiny.targetBufferBytes >= 12 * 1024 * 1024)
+        assertTrue(tiny.targetBufferBytes <= 64 * 1024 * 1024)
+        val unknown = PlaybackTuning.loadControlPolicy(
+            maxMemoryBytes = 0L,
+            lowRam = false,
+            minBufferMs = 15_000,
+            maxBufferMs = 45_000,
+            playbackBufferMs = 1_200
+        )
+        assertTrue(unknown.targetBufferBytes > 0)
+    }
+
+    @Test
+    fun `codec priority prefers codec2 hardware over legacy omx and software for video`() {
+        val c2 = PlaybackTuning.decoderSortKey(
+            name = "c2.rk.hevc.decoder",
+            hardwareAccelerated = true,
+            preferSoftware = false,
+            isVideo = true
+        )
+        val omx = PlaybackTuning.decoderSortKey(
+            name = "OMX.rk.video_decoder.hevc",
+            hardwareAccelerated = true,
+            preferSoftware = false,
+            isVideo = true
+        )
+        val software = PlaybackTuning.decoderSortKey(
+            name = "c2.android.hevc.decoder",
+            hardwareAccelerated = false,
+            preferSoftware = false,
+            isVideo = true
+        )
+        assertTrue(c2 < omx)
+        assertTrue(omx < software)
+    }
+
+    @Test
+    fun `audio decoder ordering keeps hardware first but allows software fallback`() {
+        val hw = PlaybackTuning.decoderSortKey(
+            name = "c2.rk.aac.decoder",
+            hardwareAccelerated = true,
+            preferSoftware = false,
+            isVideo = false
+        )
+        val sw = PlaybackTuning.decoderSortKey(
+            name = "c2.android.aac.decoder",
+            hardwareAccelerated = false,
+            preferSoftware = false,
+            isVideo = false
+        )
+        assertTrue(hw < sw)
+        assertTrue(
+            PlaybackTuning.decoderSortKey(
+                name = "c2.android.aac.decoder",
+                hardwareAccelerated = false,
+                preferSoftware = true,
+                isVideo = false
+            ) <
+                PlaybackTuning.decoderSortKey(
+                    name = "c2.rk.aac.decoder",
+                    hardwareAccelerated = true,
+                    preferSoftware = true,
+                    isVideo = false
+                )
+        )
+    }
 }

@@ -18,6 +18,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -51,6 +52,7 @@ fun VideoPlayerView(
     val isMp2Audio by playerManager.mp2Audio.collectAsState()
     val streamUrl by playerManager.streamUrl.collectAsState()
     val streamTitle by playerManager.streamTitle.collectAsState()
+    val activePlayer by playerManager.player.collectAsState()
 
     // Reading SharedPreferences inside composition performed disk I/O on every
     // recomposition (up to once per second in the fullscreen player).
@@ -76,13 +78,23 @@ fun VideoPlayerView(
             if (ambilightFix) {
                 setLayerType(View.LAYER_TYPE_NONE, null)
             }
-            player = playerManager.getPlayer()
         }
     }
 
-    DisposableEffect(playerView, resizeMode) {
+    LaunchedEffect(playerView, resizeMode) {
         playerView.setResizeMode(resizeMode)
-        playerView.player = playerManager.getPlayer()
+    }
+
+    // The manager releases the ExoPlayer/decoder when the app goes to the
+    // background and builds a fresh one on resume. Re-attaching here keeps the
+    // surface on the live player instead of a released instance.
+    LaunchedEffect(playerView, activePlayer) {
+        if (playerView.player !== activePlayer) {
+            playerView.player = activePlayer
+        }
+    }
+
+    DisposableEffect(playerView) {
         onDispose {
             // Detach the surface so the decoder is released when this player
             // view leaves the composition (tab change / navigation).

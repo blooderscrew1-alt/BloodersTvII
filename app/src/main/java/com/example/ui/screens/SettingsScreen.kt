@@ -569,7 +569,7 @@ fun SettingsScreen(
                 primaryColor = primaryColor
             ) {
                 Text(
-                    text = "Si el equipo no puede decodificar la máxima calidad, el reproductor baja automáticamente a 1080p y luego a software sin cerrar la app.",
+                    text = "Si el equipo no puede decodificar la máxima calidad, el reproductor baja automáticamente a 1080p y, si aún falla, cambia de servidor o muestra el aviso sin cerrar la app. El video se decodifica siempre por hardware (4K estable, sin caídas a software).",
                     color = Color(0xFF8F9DAA),
                     fontSize = 10.sp
                 )

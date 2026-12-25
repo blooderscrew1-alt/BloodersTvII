@@ -1,7 +1,6 @@
 package com.example.player
 
 import android.app.Activity
-import android.app.ActivityManager
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
@@ -28,7 +27,6 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -101,13 +99,11 @@ class NativeHlsActivity : Activity() {
             checkPlaybackHealth()
         }
     }
-    // 4K safety net: if the hardware decoder rejects the stream, first cap the
-    // track selection to 1080p and then fall back to software decoding instead
-    // of letting the codec failure close the app.
+    // 4K safety net: if the hardware decoder rejects the stream, cap the track
+    // selection to 1080p and move down the variant ladder / next server. Video
+    // is never retried with a software decoder: CPU decoding of HEVC/AV1 (and
+    // especially 4K) exhausts memory and crashes Rockchip/Amlogic boxes.
     private var reducedQuality = false
-    private var forceSoftwareDecoder = false
-    // Detected from the stream tracks; 4K is never retried with software.
-    private var currentVideoIs4k = false
     private var errorLabel: TextView? = null
     // Title and top-right buttons: shown on any physical key/touch, hidden
     // automatically after a few seconds of inactivity so they never cover the
@@ -305,30 +301,24 @@ class NativeHlsActivity : Activity() {
         val url = playbackUrl ?: return
         resumePositionMs = startPositionMs.coerceAtLeast(0L)
         errorLabel?.visibility = View.GONE
-        // Bigger buffers than before: a 20 s ceiling ran out during any short
-        // CDN hiccup and left the player reopening/stalling. Low-RAM boxes keep
-        // a smaller window so ExoPlayer does not exhaust memory.
-        val lowRam = (getSystemService(ACTIVITY_SERVICE) as? ActivityManager)
-            ?.isLowRamDevice == true
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                if (lowRam) 8_000 else 15_000,
-                if (lowRam) 25_000 else 45_000,
-                1_200,
-                3_000
-            )
-            .setBackBuffer(if (lowRam) 8_000 else 15_000, true)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+        // Time buffer for CDN hiccups, but bounded by bytes (PlaybackTuning):
+        // 45 s of a high-bitrate 4K stream is hundreds of MB and killed the
+        // process on RK3576/TV boxes with 4K movies.
+        val lowRam = PlaybackTuning.isLowRamDevice(this)
+        val loadControl = PlaybackTuning.loadControl(
+            context = this,
+            minBufferMs = if (lowRam) 8_000 else 15_000,
+            maxBufferMs = if (lowRam) 25_000 else 45_000,
+            playbackBufferMs = 1_200,
+            afterRebufferMs = 3_000
+        )
         val exo = try {
             // Same device tuning as the IPTV player: hardware decoders first,
             // decoder fallback enabled, adaptive cap to 1080p on non-4K boxes
             // and seamless frame-rate matching.
             val renderersFactory = DefaultRenderersFactory(this)
                 .setEnableDecoderFallback(true)
-                .setMediaCodecSelector(
-                    PlaybackTuning.codecSelector(preferSoftware = forceSoftwareDecoder)
-                )
+                .setMediaCodecSelector(PlaybackTuning.codecSelector())
             val limits = if (reducedQuality) {
                 PlaybackTuning.fullHdLimits()
             } else {
@@ -418,32 +408,14 @@ class NativeHlsActivity : Activity() {
                 val position = exo.currentPosition.coerceAtLeast(0L)
                 if (PlaybackTuning.isDecoderError(error)) {
                     // Every native stream starts at its highest offered quality.
-                    // If the hardware cannot decode it (10-bit/HDR, 4K on a
-                    // weak box...), step down to 1080p and to the next lower
-                    // rendition first, then to software.
+                    // If the hardware cannot decode it (10-bit/HDR profile the
+                    // vendor decoder rejects, 4K rendition on a weaker box...),
+                    // step down to 1080p and to the next lower rendition. Never
+                    // retry video with a software decoder: CPU decoding of 4K
+                    // HEVC/AV1 exhausts memory and closes the app natively.
                     if (stepDownForDecoderError(position)) return
-                    if (!forceSoftwareDecoder && !currentVideoIs4k) {
-                        forceSoftwareDecoder = true
-                        Toast.makeText(
-                            this@NativeHlsActivity,
-                            "Usando decodificador por software...",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        recreatePlayer(position)
-                        return
-                    }
                 }
                 handleTransportFailure(position)
-            }
-
-            override fun onTracksChanged(tracks: androidx.media3.common.Tracks) {
-                currentVideoIs4k = tracks.groups.any { group ->
-                    group.type == androidx.media3.common.C.TRACK_TYPE_VIDEO &&
-                        (0 until group.length).any { index ->
-                            val format = group.getTrackFormat(index)
-                            PlaybackTuning.is4kVideo(format.width, format.height)
-                        }
-                }
             }
 
             override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -471,7 +443,8 @@ class NativeHlsActivity : Activity() {
      * current candidate is a fixed rendition of the quality ladder, advances to
      * the next lower rendition (a fixed variant cannot be lowered by the track
      * selector itself). Otherwise lowers the selector to 1080p. Returns false
-     * when the quality was already reduced and the caller should try software.
+     * when the quality was already reduced so the caller moves to the next
+     * server/candidate instead of retrying the same stream.
      */
     private fun stepDownForDecoderError(positionMs: Long): Boolean {
         val current = candidates.getOrNull(candidateIndex)

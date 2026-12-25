@@ -10,6 +10,7 @@ import android.os.Build
 import androidx.annotation.OptIn
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 
@@ -48,6 +49,15 @@ object PlaybackTuning {
     private const val FULL_HD_HEIGHT = 1080
     private const val UHD_WIDTH = 3840
     private const val UHD_HEIGHT = 2160
+    private const val MIB = 1024L * 1024L
+    // Byte ceilings for ExoPlayer's sample allocator. A 45-60 s time buffer of
+    // a 4K HDR stream (50-100 Mbps) needs 300-700 MB of native/heap memory and
+    // gets the process killed on TV boxes even when the phone/box has "enough"
+    // RAM. Capping by bytes keeps a few seconds of 4K buffered while bounding
+    // the real memory cost.
+    private const val NORMAL_BUFFER_BYTES = 64L * MIB
+    private const val LOW_RAM_BUFFER_BYTES = 24L * MIB
+    private const val MIN_BUFFER_BYTES = 12L * MIB
 
     /** HEVC, AV1 and VP9 are the codecs used by 4K streaming panels. */
     private const val MIME_HEVC = "video/hevc"
@@ -82,6 +92,93 @@ object PlaybackTuning {
     )
 
     fun maxQualityLimits(): VideoLimits = MAX_QUALITY_LIMITS
+
+    /** Memory/time policy for ExoPlayer's load control (pure, testable). */
+    data class LoadControlPolicy(
+        val minBufferMs: Int,
+        val maxBufferMs: Int,
+        val playbackBufferMs: Int,
+        val afterRebufferMs: Int,
+        val backBufferMs: Int,
+        val targetBufferBytes: Int
+    )
+
+    /**
+     * Converts a time-based buffer request into a memory-bounded policy.
+     * [maxBufferMs] stays as the upper time limit, but total sample memory is
+     * capped by [targetBufferBytes] so a high-bitrate 4K stream can never
+     * allocate hundreds of megabytes in the player allocator.
+     */
+    internal fun loadControlPolicy(
+        maxMemoryBytes: Long,
+        lowRam: Boolean,
+        minBufferMs: Int,
+        maxBufferMs: Int,
+        playbackBufferMs: Int,
+        afterRebufferMs: Int = playbackBufferMs * 2
+    ): LoadControlPolicy {
+        val safeMin = minBufferMs.coerceAtLeast(0)
+        val safeMax = maxBufferMs.coerceAtLeast(safeMin)
+        val safePlayback = playbackBufferMs.coerceAtLeast(0)
+        val safeAfter = afterRebufferMs.coerceAtLeast(safePlayback)
+        val baseBudget = if (lowRam) LOW_RAM_BUFFER_BYTES else NORMAL_BUFFER_BYTES
+        // Never spend more than ~1/8 (or ~1/10 on low-RAM) of the process heap
+        // limit on media samples; posters, Compose and the decoder also need it.
+        val heapShare = if (maxMemoryBytes > 0L) {
+            maxMemoryBytes / (if (lowRam) 10 else 8)
+        } else {
+            baseBudget
+        }
+        val budget = minOf(baseBudget, heapShare)
+            .coerceIn(MIN_BUFFER_BYTES, NORMAL_BUFFER_BYTES)
+        return LoadControlPolicy(
+            minBufferMs = safeMin,
+            maxBufferMs = safeMax,
+            playbackBufferMs = safePlayback,
+            afterRebufferMs = safeAfter,
+            backBufferMs = if (lowRam) 5_000 else 10_000,
+            targetBufferBytes = budget.toInt()
+        )
+    }
+
+    fun isLowRamDevice(context: Context): Boolean =
+        (context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+            ?.isLowRamDevice == true
+
+    /**
+     * Load control used by every ExoPlayer instance in the app. Time thresholds
+     * keep playback smooth, while [LoadControlPolicy.targetBufferBytes] caps the
+     * actual memory used; `setPrioritizeTimeOverSizeThresholds(false)` makes
+     * ExoPlayer honour that byte cap instead of filling up to 45-60 s of a 4K
+     * stream regardless of size.
+     */
+    fun loadControl(
+        context: Context,
+        minBufferMs: Int,
+        maxBufferMs: Int,
+        playbackBufferMs: Int,
+        afterRebufferMs: Int = playbackBufferMs * 2
+    ): DefaultLoadControl {
+        val policy = loadControlPolicy(
+            maxMemoryBytes = Runtime.getRuntime().maxMemory(),
+            lowRam = isLowRamDevice(context),
+            minBufferMs = minBufferMs,
+            maxBufferMs = maxBufferMs,
+            playbackBufferMs = playbackBufferMs,
+            afterRebufferMs = afterRebufferMs
+        )
+        return DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                policy.minBufferMs,
+                policy.maxBufferMs,
+                policy.playbackBufferMs,
+                policy.afterRebufferMs
+            )
+            .setBackBuffer(policy.backBufferMs, true)
+            .setTargetBufferBytes(policy.targetBufferBytes)
+            .setPrioritizeTimeOverSizeThresholds(false)
+            .build()
+    }
 
     /**
      * Limits used by the native player for every video source. Native playback
@@ -188,9 +285,11 @@ object PlaybackTuning {
      * alphabetically could pick a secondary/legacy decoder that outputs green
      * or blocky frames on some Amlogic/Allwinner boxes.
      *
-     * [preferSoftware] is the emergency fallback used when the hardware
-     * decoder rejects a stream: a slow software picture is preferable to the
-     * player closing or staying on a black screen.
+     * [preferSoftware] is kept only for compatibility with tests/legacy
+     * callers. The players never use it for video: CPU decoding of HEVC/AV1
+     * (especially 4K) exhausts memory and crashes the process on TV boxes.
+     * When the hardware decoder rejects a stream the player steps down in
+     * resolution or switches server instead.
      */
     fun codecSelector(preferSoftware: Boolean = false): MediaCodecSelector =
         MediaCodecSelector { mimeType, secure, tunneling ->
@@ -208,16 +307,39 @@ object PlaybackTuning {
             } else {
                 infos
             }
-            // sortedBy is stable: only the hardware/software partition changes.
+            // sortedBy is stable: within the same priority the vendor order is
+            // preserved. Modern Codec2 (`c2.rk.*`) decoders are tried before the
+            // legacy OMX ones (`OMX.rk.*`): on Rockchip boxes (RK3576 included)
+            // the legacy OMX 4K path is the one that locks up/crashes the VPU.
             candidates.sortedBy { info ->
-                val software = !info.hardwareAccelerated
-                if (preferSoftware) {
-                    if (software) 0 else 1
-                } else {
-                    if (software) 1 else 0
-                }
+                decoderSortKey(
+                    name = info.name,
+                    hardwareAccelerated = info.hardwareAccelerated,
+                    preferSoftware = preferSoftware,
+                    isVideo = mimeType.startsWith("video/", ignoreCase = true)
+                )
             }
         }
+
+    internal fun decoderSortKey(
+        name: String,
+        hardwareAccelerated: Boolean,
+        preferSoftware: Boolean,
+        isVideo: Boolean
+    ): Int {
+        if (!isVideo) {
+            val software = !hardwareAccelerated
+            return if (preferSoftware) {
+                if (software) 0 else 1
+            } else {
+                if (software) 1 else 0
+            }
+        }
+        if (!hardwareAccelerated) return if (preferSoftware) 0 else 100
+        if (preferSoftware) return 1
+        val legacyOmx = name.startsWith("OMX.", ignoreCase = true)
+        return if (legacyOmx) 10 else 0
+    }
 
     /** True when a track uses 4K dimensions (UHD or DCI 4K). */
     fun is4kVideo(width: Int, height: Int): Boolean =

@@ -1,8 +1,8 @@
 {
-  "versionCode": 133,
-  "versionName": "3.30",
-  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.30.apk",
-  "sha256": "f98775ceda49984a9bac785174be7cb84630e9be1cbafb28b63d91314696d8b8",
-  "sizeBytes": 12837882,
-  "notes": "Actualizador integrado en Ajustes: comprueba, descarga y verifica (SHA-256) nuevas versiones desde GitHub e instala el APK sin salir de la app. Rendimiento: la sincronizacion con el launcher ya no recompone la raiz (reproductor incluido) cada 3 s, los catalogos conservan sus filas al refrescar o fallar la red, los repositorios de catalogo se reutilizan y la agrupacion de series cachea tambien por tamano. Reproduccion 4K y correcciones de 3.29 incluidas."
+  "versionCode": 134,
+  "versionName": "3.31",
+  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.31.apk",
+  "sha256": "1cd01b9dd5a0eb86ebc9490cf18303ce72bc507e21db7d4597120f7f04e0e1e8",
+  "sizeBytes": 12854270,
+  "notes": "4K sin cierres en TV box (RK3576): buffer de memoria acotado por bytes (64 MB normal / 24 MB low-RAM) para que un 4K de alto bitrate no agote la memoria; el video nunca se reintenta con decodificador por software, solo hardware Codec2 antes que OMX y bajada a 1080p/otro servidor; el decodificador se libera al salir a segundo plano o abrir otro reproductor para no tener dos decodificadores 4K a la vez."
 }

@@ -16,7 +16,6 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -92,6 +91,12 @@ class SmartPlayerManager(private val context: Context) {
     private val progressScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var progressJob: Job? = null
 
+    // Observable so the Compose PlayerView can re-attach after the decoder is
+    // released in background (and recreated on resume) without keeping a dead
+    // ExoPlayer/Surface binding.
+    private val _player = MutableStateFlow<ExoPlayer?>(null)
+    val player: StateFlow<ExoPlayer?> = _player.asStateFlow()
+
     private val _isPlaying = MutableStateFlow(false)
     val isPlaying: StateFlow<Boolean> = _isPlaying.asStateFlow()
 
@@ -134,12 +139,12 @@ class SmartPlayerManager(private val context: Context) {
     private var currentBackupIndex: Int = 0
     private var retryAttempts: Int = 0
     private var useAlternateSource: Boolean = false
-    // Decoder safety net for 4K streams: first retry capped to 1080p, then
-    // retry with software decoding so a weak/faulty codec never closes the app.
+    // Decoder safety net for 4K streams: on a hardware decoder error retry
+    // capped to 1080p, and if that still fails move to a backup/alternate
+    // source. Video is never retried with a software decoder: CPU decoding of
+    // HEVC/AV1 (above all 4K) exhausts memory and crashes TV boxes.
     private var forceFullHdTier: Boolean = false
-    private var preferSoftwareDecoder: Boolean = false
-    // Updated from the stream's tracks: software decoding of 4K is never
-    // attempted (it OOMs / crashes the process on TV boxes).
+    // Updated from the stream's tracks (diagnostics / future policy).
     private var currentVideoIs4k: Boolean = false
 
     fun isAmbilightFixEnabled(): Boolean =
@@ -194,26 +199,25 @@ class SmartPlayerManager(private val context: Context) {
     }
 
     private fun buildPlayer(bufferMode: BufferMode) {
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                bufferMode.minBufferMs,
-                bufferMode.maxBufferMs,
-                bufferMode.playbackBufferMs,
-                bufferMode.playbackBufferMs * 2
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
+        // Time thresholds from the user's buffer mode, but memory is bounded
+        // by bytes so a high-bitrate 4K stream cannot allocate hundreds of MB
+        // in the player allocator and trigger an OOM/native abort.
+        val loadControl = PlaybackTuning.loadControl(
+            context = context,
+            minBufferMs = bufferMode.minBufferMs,
+            maxBufferMs = bufferMode.maxBufferMs,
+            playbackBufferMs = bufferMode.playbackBufferMs,
+            afterRebufferMs = bufferMode.playbackBufferMs * 2
+        )
 
-        // Hardware decoders first and decoder fallback on: a device that fails
-        // its preferred HEVC decoder can retry another one instead of freezing
-        // the picture (typical on cheap 4K boxes). If the decoder still fails,
-        // preferSoftwareDecoder retries the software pipeline and
-        // forceFullHdTier caps adaptive streams to 1080p.
+        // Hardware decoders first (Codec2 preferred over legacy OMX) and
+        // decoder fallback on: a device that fails its preferred HEVC decoder
+        // can retry another hardware decoder instead of freezing the picture.
+        // Software video decoding is never offered here; on failure the player
+        // drops to the 1080p tier and then to another server.
         val renderersFactory = DefaultRenderersFactory(context)
             .setEnableDecoderFallback(true)
-            .setMediaCodecSelector(
-                PlaybackTuning.codecSelector(preferSoftware = preferSoftwareDecoder)
-            )
+            .setMediaCodecSelector(PlaybackTuning.codecSelector())
         val limits = if (forceFullHdTier) {
             PlaybackTuning.fullHdLimits()
         } else {
@@ -283,6 +287,7 @@ class SmartPlayerManager(private val context: Context) {
                     }
                 })
             }
+        _player.value = exoPlayer
     }
 
     private fun isHls(url: String): Boolean =
@@ -391,7 +396,8 @@ class SmartPlayerManager(private val context: Context) {
         isLive: Boolean = false,
         title: String? = null,
         headers: Map<String, String> = emptyMap(),
-        backups: List<StreamCandidate> = emptyList()
+        backups: List<StreamCandidate> = emptyList(),
+        preserveQualityCeiling: Boolean = false
     ) {
         currentStreamUrl = url
         currentIsLive = isLive
@@ -403,9 +409,10 @@ class SmartPlayerManager(private val context: Context) {
         currentStartPositionMs = startPositionMs.coerceAtLeast(0L)
         retryAttempts = 0
         useAlternateSource = false
-        forceFullHdTier = false
-        preferSoftwareDecoder = false
-        currentVideoIs4k = false
+        if (!preserveQualityCeiling) {
+            forceFullHdTier = false
+            currentVideoIs4k = false
+        }
         externalLaunchedForUrl = null
         _mp2Audio.value = false
         _errorMessage.value = null
@@ -434,7 +441,11 @@ class SmartPlayerManager(private val context: Context) {
 
         // A 4K hardware decoder that cannot handle the stream (10-bit/HDR,
         // unsupported profile...) would otherwise fail on every retry. Step
-        // down to 1080p first and then to software decoding.
+        // down to 1080p once; if the hardware still rejects it, move on to a
+        // backup server or show the error. Never retry video with a software
+        // decoder: CPU decoding of HEVC/AV1 (above all 4K) exhausts memory and
+        // closes the app natively, which is the RK3576 4K crash.
+        var decoderFailedAfterStepDown = false
         if (PlaybackTuning.isDecoderError(error)) {
             if (!forceFullHdTier) {
                 forceFullHdTier = true
@@ -442,16 +453,7 @@ class SmartPlayerManager(private val context: Context) {
                 recreatePlayerAt(playedOrStart())
                 return
             }
-            // Never retry 4K with a software decoder: it can exhaust memory
-            // and close the app. Adaptive 4K streams get one more chance on
-            // the 1080p tier above; a fixed 4K file falls through to the
-            // backup/alternate-source retries and the in-app error message.
-            if (!preferSoftwareDecoder && !currentVideoIs4k) {
-                preferSoftwareDecoder = true
-                _errorMessage.value = "Usando decodificador por software..."
-                recreatePlayerAt(playedOrStart())
-                return
-            }
+            decoderFailedAfterStepDown = true
         }
 
         // Mirror CDNs handed out by the connector (NovaTV/Magis issue one signed
@@ -485,7 +487,7 @@ class SmartPlayerManager(private val context: Context) {
             return
         }
 
-        if (retryAttempts >= MAX_ERROR_RETRIES) {
+        if (decoderFailedAfterStepDown || retryAttempts >= MAX_ERROR_RETRIES) {
             _errorMessage.value = "$detail. Usa «Otra app» si continúa."
             return
         }
@@ -517,7 +519,8 @@ class SmartPlayerManager(private val context: Context) {
                     currentIsLive,
                     currentTitle,
                     currentHeaders,
-                    currentBackups.drop(currentBackupIndex)
+                    currentBackups.drop(currentBackupIndex),
+                    preserveQualityCeiling = true
                 )
             }
             return
@@ -529,7 +532,9 @@ class SmartPlayerManager(private val context: Context) {
                 true,
                 currentIsLive,
                 currentTitle,
-                currentHeaders
+                currentHeaders,
+                currentBackups.drop(currentBackupIndex),
+                preserveQualityCeiling = true
             )
         } else {
             player.play()
@@ -583,19 +588,32 @@ class SmartPlayerManager(private val context: Context) {
     fun releasePlayer() {
         progressJob?.cancel()
         progressJob = null
+        _player.value = null
         runCatching { exoPlayer?.release() }
         exoPlayer = null
         _isPlaying.value = false
         _isBuffering.value = false
     }
 
+    /**
+     * Releases the hardware decoder and its native buffers when the app goes
+     * to the background or opens another player activity (native HLS / web),
+     * keeping the stream and position so pressing Play rebuilds it. Without
+     * this, a paused 4K decoder stayed allocated while the native player
+     * created a second one, exhausting the VPU (crash on RK3576 boxes).
+     */
+    fun suspendForBackground() {
+        val active = exoPlayer ?: return
+        currentStartPositionMs = runCatching { active.currentPosition }
+            .getOrDefault(currentStartPositionMs)
+            .coerceAtLeast(0L)
+        releasePlayer()
+    }
+
     /** Rebuilds the player keeping the decoder fallback flags and position. */
     private fun recreatePlayerAt(positionMs: Long) {
         val alternate = useAlternateSource
-        progressJob?.cancel()
-        progressJob = null
-        runCatching { exoPlayer?.release() }
-        exoPlayer = null
+        releasePlayer()
         currentStartPositionMs = positionMs.coerceAtLeast(0L)
         useAlternateSource = alternate
         attachCurrentMedia(currentStartPositionMs, autoPlay = true)

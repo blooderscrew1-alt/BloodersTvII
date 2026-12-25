@@ -107,10 +107,12 @@ class MainActivity : ComponentActivity() {
     override fun onStop() {
         super.onStop()
         if (::playerManager.isInitialized) {
-            // Keep the current media item prepared. stop() puts ExoPlayer in
-            // STATE_IDLE, so returning to the app and pressing Play showed
-            // "Source error" until the user left and reopened the content.
-            playerManager.pause()
+            // Release the hardware decoder and its native buffers whenever the
+            // app leaves the foreground (including when the native HLS or web
+            // player opens). Position and stream are kept, so pressing Play on
+            // return rebuilds playback. Keeping a paused 4K decoder alive while
+            // another player starts exhausted the VPU on RK3576 TV boxes.
+            playerManager.suspendForBackground()
         }
     }
 
