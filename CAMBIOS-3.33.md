@@ -65,8 +65,9 @@ cuadro de texto (búsqueda, PIN, ajustes, listas, NovaTV, etc.).
 - `gradlew :app:assemblePerf`: **BUILD SUCCESSFUL**.
 - APK de prueba en `app/build/outputs/apk/perf/app-perf.apk` (versionCode 136,
   versionName 3.33, firmado con `debug.keystore`, 12 886 978 bytes, SHA-256
-  `f155de7940c5c7b90812101d1a958b9bd4f7872c2ba4c5013c866e1f826fceaa`).
-  `dist/update.json` y `dist/` sin cambios: versión 3.33 pendiente de publicar.
+  `835d67325f75e1f61a5c0587f7f277323203483350a129e9d9f9c85918b29421`).
+  Publicado en `dist/BloodersTv-II-v3.33.apk` con `dist/update.json`
+  actualizado (versionCode 136).
 - Sin TV box ni emulador conectado: queda pendiente comprobar en el dispositivo
   con el mando real que el teclado del sistema no aparece al pasar por encima
   de los campos y sí aparece al pulsar OK/Enter o tocar.

@@ -1,8 +1,8 @@
 {
-  "versionCode": 135,
-  "versionName": "3.32",
-  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.32.apk",
-  "sha256": "00c48616033896e9401836597bb3e1a4203278f4954ef368a15e8e117bab6408",
-  "sizeBytes": 12870578,
-  "notes": "Aviso antes de reproducir 4K: permite abrirlo con otra app (recomendado) o intentar en la app. Nuevo selector \"Pistas\" en el reproductor para cambiar pista de audio y calidad de video cuando la fuente ofrece varias (IPTV/Magis y reproductor nativo)."
+  "versionCode": 136,
+  "versionName": "3.33",
+  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.33.apk",
+  "sha256": "835d67325f75e1f61a5c0587f7f277323203483350a129e9d9f9c85918b29421",
+  "sizeBytes": 12886978,
+  "notes": "Teclado del sistema solo al pulsar un cuadro de texto: al mover el foco con el mando por un campo ya no se abre el teclado; se abre al pulsar OK/Enter o tocar el campo (busqueda, PIN, ajustes, listas, NovaTV...)."
 }
