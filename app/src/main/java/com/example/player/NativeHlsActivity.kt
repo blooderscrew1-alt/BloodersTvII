@@ -4,7 +4,9 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.graphics.Color
+import android.graphics.Typeface
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -18,6 +20,10 @@ import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.view.WindowCompat
@@ -25,6 +31,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -39,10 +46,14 @@ import com.example.data.nativeplayer.NativeStreamCandidate
 import com.example.data.nativeplayer.UnlimplayResolver
 import com.example.data.network.HttpClients
 import com.example.data.player.ExternalPlayerManager
+import com.example.data.player.FourKGate
 import com.example.data.player.PlaybackTuning
+import com.example.data.player.PlayerTrackOption
+import com.example.data.player.PlayerTrackOptions
 import com.example.ui.components.shareVideoLink
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -59,6 +70,10 @@ class NativeHlsActivity : Activity() {
     private var playerView: PlayerView? = null
     private var lastBackPressAt: Long = 0L
     private var shareDialog: AlertDialog? = null
+    // Audio track / video quality selector (same policy as SmartPlayerManager).
+    private var tracksDialog: AlertDialog? = null
+    private var currentTracks: Tracks = Tracks.EMPTY
+    private var activeLimits: PlaybackTuning.VideoLimits? = null
     private var videoFitMode = VideoFitMode.AUTO
     private var videoAspectRatio = 0f
     // Kept so the decoder can be released while in the background and the
@@ -115,6 +130,13 @@ class NativeHlsActivity : Activity() {
     // Remote-control media buttons arrive through the active media session,
     // not through dispatchKeyEvent, so this keeps the hardware keys working.
     private var mediaSession: android.media.session.MediaSession? = null
+    // 4K safety gate: the hardware decoder is not created for a 4K source until
+    // the user has chosen between an external app and trying in-app.
+    private var fourKDialog: AlertDialog? = null
+    private var fourKApproved = false
+    private val fourKVerdicts = mutableMapOf<String, Boolean>()
+    private val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var gateJob: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -271,6 +293,31 @@ class NativeHlsActivity : Activity() {
         )
         overlayViews += externalButton
 
+        val tracksButton = ImageButton(this).apply {
+            setImageResource(android.R.drawable.ic_menu_sort_by_size)
+            setColorFilter(Color.WHITE)
+            setBackgroundColor(Color.TRANSPARENT)
+            contentDescription = "Pistas de audio y calidad"
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setPadding(18, 18, 18, 18)
+            setOnClickListener { showTrackSelectionDialog() }
+            setOnFocusChangeListener { view, focused ->
+                view.setBackgroundColor(if (focused) 0x33CCFF00 else Color.TRANSPARENT)
+                view.scaleX = if (focused) 1.12f else 1f
+                view.scaleY = if (focused) 1.12f else 1f
+            }
+        }
+        root.addView(
+            tracksButton,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply { topMargin = 10; rightMargin = 210 }
+        )
+        overlayViews += tracksButton
+
         val label = TextView(this).apply {
             setTextColor(Color.WHITE)
             textSize = 15f
@@ -294,7 +341,103 @@ class NativeHlsActivity : Activity() {
         playbackUrl = url
         playbackReferer = referer
         playbackUserAgent = userAgent
-        createPlayer()
+        // createPlayer() is deferred to onStart(), which first runs the 4K gate.
+    }
+
+    /**
+     * Entry point for every playback start: checks whether the current
+     * candidate is 4K before building ExoPlayer, so the hardware decoder is
+     * never initialised for a stream that could close the app.
+     */
+    private fun startPlaybackWithGate() {
+        val url = playbackUrl ?: return
+        if (fourKDialog?.isShowing == true) return
+        val candidate = candidates.getOrNull(candidateIndex)
+        val title = intent.getStringExtra(EXTRA_TITLE).orEmpty()
+        if (fourKApproved) {
+            createPlayer(resumePositionMs)
+            return
+        }
+        val cached = fourKVerdicts[url]
+        if (cached != null) {
+            if (cached) showFourKDialog(url, title) else createPlayer(resumePositionMs)
+            return
+        }
+        gateJob?.cancel()
+        val known4k = candidate?.is4k == true || FourKGate.labelIndicates4k(title, url)
+        // A concrete rendition cannot reveal its resolution by itself; a direct
+        // or master link can still be a playlist that advertises 4K variants.
+        val canProbe = candidate == null ||
+            candidate.label == NativeHlsResolver.LABEL_MASTER ||
+            candidate.label == NativeHlsResolver.LABEL_DIRECT ||
+            candidate.label.isBlank()
+        gateJob = gateScope.launch {
+            val is4k = if (known4k) {
+                true
+            } else if (canProbe) {
+                val headers = buildMap {
+                    val referer = candidate?.referer.orEmpty().ifBlank { playbackReferer }
+                    val userAgent = candidate?.userAgent.orEmpty().ifBlank { playbackUserAgent }
+                    if (referer.isNotBlank()) put("Referer", referer)
+                    if (userAgent.isNotBlank()) put("User-Agent", userAgent)
+                }
+                withContext(Dispatchers.IO) {
+                    FourKGate.probeHlsAdvertises4k(url, headers)
+                }
+            } else {
+                false
+            }
+            if (isFinishing || isDestroyed) return@launch
+            if (fourKVerdicts.size > 64) fourKVerdicts.clear()
+            fourKVerdicts[url] = is4k
+            if (is4k) showFourKDialog(url, title) else createPlayer(resumePositionMs)
+        }
+    }
+
+    /**
+     * Offers the external player before a 4K stream reaches the in-app decoder.
+     * The safe option ("Abrir con otra app") gets the initial focus so a stray
+     * OK on the remote does not start the 4K playback.
+     */
+    private fun showFourKDialog(url: String, title: String) {
+        if (isFinishing || isDestroyed) return
+        fourKDialog?.dismiss()
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Stream 4K detectado")
+            .setMessage(
+                "Este contenido es 4K y puede cerrar la app en este dispositivo. " +
+                    "Se recomienda abrirlo con otra app (VLC, XPlayer, MX Player…)."
+            )
+            .setPositiveButton("Abrir con otra app") { d, _ ->
+                d.dismiss()
+                fourKDialog = null
+                ExternalPlayerManager.open(
+                    this,
+                    url,
+                    title.ifBlank { "Video" },
+                    manual = true
+                )
+                finish()
+            }
+            .setNegativeButton("Intentar aquí") { d, _ ->
+                d.dismiss()
+                fourKDialog = null
+                fourKApproved = true
+                createPlayer(resumePositionMs)
+            }
+            .setNeutralButton("Cancelar") { d, _ ->
+                d.dismiss()
+                fourKDialog = null
+                finish()
+            }
+            .setOnCancelListener {
+                fourKDialog = null
+                finish()
+            }
+            .create()
+        fourKDialog = dialog
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
     }
 
     private fun createPlayer(startPositionMs: Long = resumePositionMs) {
@@ -324,6 +467,11 @@ class NativeHlsActivity : Activity() {
             } else {
                 baseLimits
             }
+            // A new selector starts without overrides; the 1080p fallback and
+            // the device limits are enforced again when the user picks a video
+            // quality (see applyTrackSelection).
+            activeLimits = limits
+            currentTracks = Tracks.EMPTY
             ExoPlayer.Builder(this, renderersFactory)
                 // Fixed variants are single-rendition playlists, so allowing
                 // adaptive switching is a no-op for them. Adaptive masters
@@ -391,6 +539,10 @@ class NativeHlsActivity : Activity() {
         lastWatchPosition = -1L
         lastWatchState = -1
         exo.addListener(object : androidx.media3.common.Player.Listener {
+            override fun onTracksChanged(tracks: Tracks) {
+                if (player === exo) currentTracks = tracks
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == androidx.media3.common.Player.STATE_READY) {
                     // Do not clear retryAttempts here: a stream that becomes
@@ -547,7 +699,8 @@ class NativeHlsActivity : Activity() {
                                     it.url,
                                     it.referer,
                                     it.userAgent,
-                                    it.label
+                                    it.label,
+                                    it.is4k
                                 )
                             }
                         else -> NativeHlsResolver.resolveAll(page, limits)
@@ -667,10 +820,15 @@ class NativeHlsActivity : Activity() {
     }
 
     private fun recreatePlayer(positionMs: Long) {
+        tracksDialog?.dismiss()
+        tracksDialog = null
         playerView?.player = null
         runCatching { player?.release() }
         player = null
-        createPlayer(positionMs)
+        currentTracks = Tracks.EMPTY
+        activeLimits = null
+        resumePositionMs = positionMs.coerceAtLeast(0L)
+        startPlaybackWithGate()
     }
 
     private fun showError(message: String) {
@@ -720,6 +878,145 @@ class NativeHlsActivity : Activity() {
             .show()
     }
 
+    /**
+     * Audio track / video quality selector for the native player. Shows only
+     * the sections that really offer alternatives; video options above the
+     * active ceiling (non-4K device limits or the 1080p decoder fallback) are
+     * not listed. In 4K mode the option is reached only after "Intentar aquí".
+     */
+    private fun showTrackSelectionDialog() {
+        val exo = player ?: return
+        if (fourKDialog?.isShowing == true) return
+        tracksDialog?.dismiss()
+        val state = PlayerTrackOptions.build(
+            tracks = currentTracks,
+            overrides = exo.trackSelectionParameters.overrides,
+            limits = activeLimits
+        )
+        if (!state.hasChoices) {
+            tracksDialog = AlertDialog.Builder(this)
+                .setTitle("Pistas y calidad")
+                .setMessage("Este contenido no ofrece más pistas de audio ni calidades.")
+                .setPositiveButton("Cerrar", null)
+                .setOnDismissListener { tracksDialog = null }
+                .show()
+            return
+        }
+
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val accent = 0xFFCCFF00.toInt()
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(4), dp(20), dp(8))
+        }
+        var initialFocus: View? = null
+
+        fun addSection(
+            title: String,
+            autoText: String,
+            manual: Boolean,
+            options: List<PlayerTrackOption>,
+            onAutomatic: () -> Unit,
+            onPick: (PlayerTrackOption) -> Unit
+        ) {
+            column.addView(TextView(this).apply {
+                text = title
+                setTextColor(accent)
+                textSize = 13f
+                setTypeface(typeface, Typeface.BOLD)
+                setPadding(0, dp(10), 0, dp(2))
+            })
+            val group = RadioGroup(this).apply {
+                orientation = RadioGroup.VERTICAL
+            }
+            val rows = ArrayList<Triple<RadioButton, Boolean, () -> Unit>>()
+            fun addRadio(text: String, checked: Boolean, onChecked: () -> Unit) {
+                val radio = RadioButton(this).apply {
+                    id = View.generateViewId()
+                    this.text = text
+                    textSize = 15f
+                    setTextColor(Color.WHITE)
+                    buttonTintList = ColorStateList.valueOf(accent)
+                    setPadding(0, dp(2), 0, dp(2))
+                }
+                group.addView(
+                    radio,
+                    RadioGroup.LayoutParams(
+                        RadioGroup.LayoutParams.MATCH_PARENT,
+                        RadioGroup.LayoutParams.WRAP_CONTENT
+                    )
+                )
+                rows += Triple(radio, checked, onChecked)
+            }
+            addRadio(autoText, !manual, onAutomatic)
+            options.forEach { option ->
+                addRadio(
+                    option.displayText(),
+                    manual && option.selected,
+                    { onPick(option) }
+                )
+            }
+            rows.forEach { (radio, checked, action) ->
+                radio.isChecked = checked
+                radio.setOnCheckedChangeListener { _, isChecked -> if (isChecked) action() }
+                if (checked && initialFocus == null) initialFocus = radio
+            }
+            if (initialFocus == null) initialFocus = rows.firstOrNull()?.first
+            column.addView(group)
+        }
+
+        if (state.hasAudioChoices) {
+            val current = state.currentAudioLabel
+            addSection(
+                title = "Audio",
+                autoText = if (current != null) "Automática ($current)" else "Automática",
+                manual = !state.audioAutomatic,
+                options = state.audio,
+                onAutomatic = { applyTrackSelection(C.TRACK_TYPE_AUDIO, null) },
+                onPick = { applyTrackSelection(C.TRACK_TYPE_AUDIO, it) }
+            )
+        }
+        if (state.hasVideoChoices) {
+            val current = state.currentQualityLabel
+            addSection(
+                title = "Calidad de vídeo",
+                autoText = if (current != null) "Automática ($current)" else "Automática",
+                manual = !state.videoAutomatic,
+                options = state.video,
+                onAutomatic = { applyTrackSelection(C.TRACK_TYPE_VIDEO, null) },
+                onPick = { applyTrackSelection(C.TRACK_TYPE_VIDEO, it) }
+            )
+        }
+
+        val scroll = ScrollView(this).apply { addView(column) }
+        val dialog = AlertDialog.Builder(this)
+            .setTitle("Pistas y calidad")
+            .setView(scroll)
+            .setPositiveButton("Cerrar", null)
+            .setOnDismissListener { tracksDialog = null }
+            .create()
+        tracksDialog = dialog
+        dialog.setOnShowListener {
+            val maxHeight = (resources.displayMetrics.heightPixels * 0.6f).toInt()
+            scroll.post {
+                if (column.height > maxHeight) {
+                    scroll.layoutParams = scroll.layoutParams.apply { height = maxHeight }
+                    scroll.requestLayout()
+                }
+                initialFocus?.requestFocus()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun applyTrackSelection(type: Int, option: PlayerTrackOption?) {
+        val exo = player ?: return
+        if (PlayerTrackOptions.applySelection(exo, currentTracks, activeLimits, type, option)) {
+            showOverlay()
+        }
+    }
+
     /** Shows the title/buttons overlay and restarts the inactivity timer. */
     private fun showOverlay(autoHide: Boolean = true) {
         overlayHandler.removeCallbacks(hideOverlayRunnable)
@@ -766,7 +1063,7 @@ class NativeHlsActivity : Activity() {
         if (event.action == KeyEvent.ACTION_DOWN) {
             showOverlay()
         }
-        if (shareDialog?.isShowing == true) {
+        if (shareDialog?.isShowing == true || tracksDialog?.isShowing == true) {
             return super.dispatchKeyEvent(event)
         }
         // Media buttons arrive through PlayerMediaSession; log them so a
@@ -896,7 +1193,7 @@ class NativeHlsActivity : Activity() {
     override fun onStart() {
         super.onStart()
         mediaSession?.isActive = true
-        if (player == null && playbackUrl != null) createPlayer()
+        if (player == null && playbackUrl != null) startPlaybackWithGate()
         watchdogHandler.removeCallbacks(watchdogRunnable)
         watchdogHandler.postDelayed(watchdogRunnable, WATCHDOG_INTERVAL_MS)
         showOverlay()
@@ -909,9 +1206,13 @@ class NativeHlsActivity : Activity() {
         watchdogHandler.removeCallbacks(watchdogRunnable)
         resumePositionMs = runCatching { player?.currentPosition }.getOrNull()
             ?: resumePositionMs
+        tracksDialog?.dismiss()
+        tracksDialog = null
         playerView?.player = null
         runCatching { player?.release() }
         player = null
+        currentTracks = Tracks.EMPTY
+        activeLimits = null
         mediaSession?.isActive = false
         super.onStop()
     }
@@ -920,6 +1221,11 @@ class NativeHlsActivity : Activity() {
         overlayHandler.removeCallbacks(hideOverlayRunnable)
         watchdogHandler.removeCallbacks(watchdogRunnable)
         refreshScope.cancel()
+        gateScope.cancel()
+        runCatching { fourKDialog?.dismiss() }
+        fourKDialog = null
+        runCatching { tracksDialog?.dismiss() }
+        tracksDialog = null
         runCatching { mediaSession?.release() }
         mediaSession = null
         runCatching { player?.release() }
@@ -943,7 +1249,8 @@ class NativeHlsActivity : Activity() {
                 referer = intent.getStringExtra(EXTRA_REFERER).orEmpty()
                     .ifBlank { "https://vimeos.net/" },
                 userAgent = intent.getStringExtra(EXTRA_USER_AGENT).orEmpty()
-                    .ifBlank { DEFAULT_UA }
+                    .ifBlank { DEFAULT_UA },
+                is4k = FourKGate.labelIndicates4k(single)
             )
         )
     }

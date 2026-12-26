@@ -1,8 +1,8 @@
 {
-  "versionCode": 134,
-  "versionName": "3.31",
-  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.31.apk",
-  "sha256": "1cd01b9dd5a0eb86ebc9490cf18303ce72bc507e21db7d4597120f7f04e0e1e8",
-  "sizeBytes": 12854270,
-  "notes": "4K sin cierres en TV box (RK3576): buffer de memoria acotado por bytes (64 MB normal / 24 MB low-RAM) para que un 4K de alto bitrate no agote la memoria; el video nunca se reintenta con decodificador por software, solo hardware Codec2 antes que OMX y bajada a 1080p/otro servidor; el decodificador se libera al salir a segundo plano o abrir otro reproductor para no tener dos decodificadores 4K a la vez."
+  "versionCode": 135,
+  "versionName": "3.32",
+  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.32.apk",
+  "sha256": "00c48616033896e9401836597bb3e1a4203278f4954ef368a15e8e117bab6408",
+  "sizeBytes": 12870578,
+  "notes": "Aviso antes de reproducir 4K: permite abrirlo con otra app (recomendado) o intentar en la app. Nuevo selector \"Pistas\" en el reproductor para cambiar pista de audio y calidad de video cuando la fuente ofrece varias (IPTV/Magis y reproductor nativo)."
 }

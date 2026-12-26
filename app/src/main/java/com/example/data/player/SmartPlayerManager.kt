@@ -28,14 +28,22 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+
+/** A 4K source waiting for the user to choose between an external app and the in-app player. */
+data class FourKPrompt(
+    val url: String,
+    val title: String
+)
 
 @OptIn(UnstableApi::class)
 class SmartPlayerManager(private val context: Context) {
@@ -52,6 +60,7 @@ class SmartPlayerManager(private val context: Context) {
             "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
                 "(KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
         private const val MAX_ERROR_RETRIES = 3
+        private const val MAX_FOURK_CACHE_ENTRIES = 512
 
         @Volatile
         private var simpleCacheInstance: SimpleCache? = null
@@ -147,6 +156,43 @@ class SmartPlayerManager(private val context: Context) {
     // Updated from the stream's tracks (diagnostics / future policy).
     private var currentVideoIs4k: Boolean = false
 
+    // Audio track / video quality selector. The state is rebuilt from the
+    // player's Tracks and manual choices are applied as TrackSelectionOverride;
+    // "Automática" clears the override of that type.
+    private val _tracksState = MutableStateFlow(PlayerTracksState())
+    val tracksState: StateFlow<PlayerTracksState> = _tracksState.asStateFlow()
+    private var currentTracks: Tracks = Tracks.EMPTY
+    // Quality ceiling of the current player (device limits or 1080p fallback).
+    // Manual video choices above it are neither offered nor accepted.
+    private var activeLimits: PlaybackTuning.VideoLimits? = null
+
+    // 4K safety gate: a 4K source is never attached to the decoder until the
+    // user has seen the warning and chosen "Abrir con otra app" or "Intentar
+    // aquí". Without this the RK3576 hardware path closes the app as soon as
+    // the UHD stream is prepared.
+    private val _fourKPrompt = MutableStateFlow<FourKPrompt?>(null)
+    val fourKPrompt: StateFlow<FourKPrompt?> = _fourKPrompt.asStateFlow()
+    private val gateScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var gateJob: Job? = null
+    private var pendingPlayback: PendingPlayback? = null
+    private var appInBackground = false
+    // URLs the user already accepted to try in-app ("Intentar aquí") and
+    // verdicts of previous probes so zapping back does not re-probe.
+    private val approved4kUrls = mutableSetOf<String>()
+    private val fourKCache = mutableMapOf<String, Boolean>()
+
+    private data class PendingPlayback(
+        val url: String,
+        val startPositionMs: Long,
+        val autoPlay: Boolean,
+        val isLive: Boolean,
+        val title: String?,
+        val headers: Map<String, String>,
+        val backups: List<StreamCandidate>,
+        val preserveQualityCeiling: Boolean,
+        val category: String?
+    )
+
     fun isAmbilightFixEnabled(): Boolean =
         context.getSharedPreferences("blooders_tv_prefs", Context.MODE_PRIVATE)
             .getBoolean("ambilight_fix", false)
@@ -164,10 +210,17 @@ class SmartPlayerManager(private val context: Context) {
             val wasPlaying = exoPlayer?.isPlaying == true
             val currentUrl = currentStreamUrl
             val pos = exoPlayer?.currentPosition ?: 0L
+            val gatePending = pendingPlayback != null
             releasePlayer()
             buildPlayer(bufferMode)
-            if (currentUrl != null) {
-                playStream(currentUrl, pos, wasPlaying, currentIsLive, currentTitle, currentHeaders)
+            if (currentUrl != null && !gatePending) {
+                // Internal restart of a source that was already allowed to play.
+                // A source still waiting on the 4K gate keeps its pending
+                // request (and warning) and will use the rebuilt player.
+                playStream(
+                    currentUrl, pos, wasPlaying, currentIsLive, currentTitle, currentHeaders,
+                    skipFourKWarning = true
+                )
             }
         }
     }
@@ -223,6 +276,9 @@ class SmartPlayerManager(private val context: Context) {
         } else {
             PlaybackTuning.videoLimits(context)
         }
+        activeLimits = limits
+        currentTracks = Tracks.EMPTY
+        _tracksState.value = PlayerTracksState()
 
         exoPlayer = ExoPlayer.Builder(context, renderersFactory)
             .setTrackSelector(PlaybackTuning.trackSelector(context, limits))
@@ -240,6 +296,9 @@ class SmartPlayerManager(private val context: Context) {
                 playWhenReady = true
                 addListener(object : Player.Listener {
                     override fun onPlaybackStateChanged(playbackState: Int) {
+                        // While a new source is being checked for 4K, the
+                        // attached player still belongs to the previous stream.
+                        if (gateJob?.isActive == true) return
                         _isBuffering.value = playbackState == Player.STATE_BUFFERING
                         _isPlaying.value = playbackState == Player.STATE_READY && playWhenReady
                         _playbackEnded.value = playbackState == Player.STATE_ENDED
@@ -268,6 +327,10 @@ class SmartPlayerManager(private val context: Context) {
                                 }
                         }
                         checkUnsupportedAudio(tracks)
+                        // Qualified: inside apply{} "currentTracks" would be
+                        // ExoPlayer's own (read-only) property.
+                        this@SmartPlayerManager.currentTracks = tracks
+                        refreshTracksState()
                     }
 
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -288,6 +351,39 @@ class SmartPlayerManager(private val context: Context) {
                 })
             }
         _player.value = exoPlayer
+    }
+
+    /**
+     * Picks an audio track (null = automatic). The option comes from
+     * [tracksState]; stale or out-of-limits options are ignored.
+     */
+    fun selectAudioTrack(option: PlayerTrackOption?) {
+        applyTrackSelection(C.TRACK_TYPE_AUDIO, option)
+    }
+
+    /** Picks a video quality (null = automatic), always within [activeLimits]. */
+    fun selectVideoTrack(option: PlayerTrackOption?) {
+        applyTrackSelection(C.TRACK_TYPE_VIDEO, option)
+    }
+
+    private fun applyTrackSelection(type: Int, option: PlayerTrackOption?) {
+        val player = exoPlayer ?: return
+        if (PlayerTrackOptions.applySelection(player, currentTracks, activeLimits, type, option)) {
+            refreshTracksState()
+        }
+    }
+
+    private fun refreshTracksState() {
+        val player = exoPlayer
+        if (player == null) {
+            _tracksState.value = PlayerTracksState()
+            return
+        }
+        _tracksState.value = PlayerTrackOptions.build(
+            tracks = currentTracks,
+            overrides = player.trackSelectionParameters.overrides,
+            limits = activeLimits
+        )
     }
 
     private fun isHls(url: String): Boolean =
@@ -376,8 +472,15 @@ class SmartPlayerManager(private val context: Context) {
 
     private fun attachCurrentMedia(positionMs: Long, autoPlay: Boolean) {
         val url = currentStreamUrl ?: return
+        appInBackground = false
         try {
             val player = getPlayer()
+            // A new source (channel switch, backup server, retry after the 4K
+            // gate) starts again with automatic audio and video selection:
+            // overrides reference track groups of the previous media.
+            clearTrackOverrides(player)
+            currentTracks = Tracks.EMPTY
+            _tracksState.value = PlayerTracksState()
             player.setMediaSource(createMediaSource(url, useAlternateSource), positionMs)
             player.prepare()
             player.playWhenReady = autoPlay
@@ -389,6 +492,16 @@ class SmartPlayerManager(private val context: Context) {
         startProgressUpdates()
     }
 
+    private fun clearTrackOverrides(player: ExoPlayer) {
+        runCatching {
+            val parameters = player.trackSelectionParameters.buildUpon()
+                .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .build()
+            player.trackSelectionParameters = parameters
+        }
+    }
+
     fun playStream(
         url: String,
         startPositionMs: Long = 0L,
@@ -397,8 +510,26 @@ class SmartPlayerManager(private val context: Context) {
         title: String? = null,
         headers: Map<String, String> = emptyMap(),
         backups: List<StreamCandidate> = emptyList(),
-        preserveQualityCeiling: Boolean = false
+        preserveQualityCeiling: Boolean = false,
+        category: String? = null,
+        skipFourKWarning: Boolean = false
     ) {
+        val request = PendingPlayback(
+            url = url,
+            startPositionMs = startPositionMs,
+            autoPlay = autoPlay,
+            isLive = isLive,
+            title = title,
+            headers = headers,
+            backups = backups,
+            preserveQualityCeiling = preserveQualityCeiling,
+            category = category
+        )
+        gateJob?.cancel()
+        gateJob = null
+        pendingPlayback = null
+        _fourKPrompt.value = null
+
         currentStreamUrl = url
         currentIsLive = isLive
         currentTitle = title
@@ -419,11 +550,107 @@ class SmartPlayerManager(private val context: Context) {
         _playbackEnded.value = false
         _streamUrl.value = url
         _streamTitle.value = title
-        attachCurrentMedia(currentStartPositionMs, autoPlay)
+
+        if (skipFourKWarning || url in approved4kUrls || fourKCache[url] == false) {
+            attachCurrentMedia(currentStartPositionMs, autoPlay)
+            return
+        }
+
+        pendingPlayback = request
+
+        if (fourKCache[url] == true) {
+            // Known 4K source: stop the previous decoder before asking and do
+            // not create the new one until the user has chosen.
+            runCatching { exoPlayer?.stop() }
+            _isPlaying.value = false
+            _isBuffering.value = false
+            _fourKPrompt.value = FourKPrompt(request.url, request.title.orEmpty())
+            return
+        }
+
+        // Unknown source: probe the playlist before attaching it. The previous
+        // stream (if any) keeps playing meanwhile, so zapping to a normal
+        // channel is not interrupted; its listener events and errors are
+        // ignored while the probe is in progress (see handlePlayerError).
+        if (exoPlayer == null) _isBuffering.value = true
+        gateJob = gateScope.launch {
+            val is4k = withContext(Dispatchers.IO) {
+                FourKGate.is4kStream(
+                    url = request.url,
+                    title = request.title,
+                    category = request.category,
+                    headers = request.headers
+                )
+            }
+            if (fourKCache.size >= MAX_FOURK_CACHE_ENTRIES) fourKCache.clear()
+            fourKCache[request.url] = is4k
+            if (pendingPlayback !== request) return@launch
+            gateJob = null
+            if (is4k) {
+                // 4K: release the previous decoder and wait for the user.
+                runCatching { exoPlayer?.stop() }
+                _isPlaying.value = false
+                _isBuffering.value = false
+                _fourKPrompt.value = FourKPrompt(request.url, request.title.orEmpty())
+            } else {
+                pendingPlayback = null
+                _isBuffering.value = false
+                // If the app went to background while the playlist was being
+                // checked, do not spin up the decoder there. Pressing Play on
+                // return repeats the check (the verdict is cached) and resumes.
+                if (!appInBackground) {
+                    attachCurrentMedia(currentStartPositionMs, request.autoPlay)
+                }
+            }
+        }
+    }
+
+    /** User chose "Intentar aquí" on the 4K warning: play in-app anyway. */
+    fun continueFourKPlayback() {
+        val request = pendingPlayback ?: return
+        gateJob?.cancel()
+        gateJob = null
+        pendingPlayback = null
+        _fourKPrompt.value = null
+        approved4kUrls += request.url
+        attachCurrentMedia(currentStartPositionMs, request.autoPlay)
+    }
+
+    /** User chose "Abrir con otra app" on the 4K warning. */
+    fun openFourKExternal() {
+        val request = pendingPlayback ?: return
+        gateJob?.cancel()
+        gateJob = null
+        pendingPlayback = null
+        _fourKPrompt.value = null
+        runCatching { exoPlayer?.stop() }
+        _isPlaying.value = false
+        _isBuffering.value = false
+        ExternalPlayerManager.open(
+            context = context,
+            url = request.url,
+            title = request.title?.takeIf { it.isNotBlank() } ?: "Video",
+            manual = true
+        )
+    }
+
+    /** User cancelled the 4K warning: keep the decoder idle. */
+    fun cancelFourKPlayback() {
+        gateJob?.cancel()
+        gateJob = null
+        pendingPlayback = null
+        _fourKPrompt.value = null
+        _isBuffering.value = false
+        _isPlaying.value = false
+        runCatching { exoPlayer?.stop() }
     }
 
     private fun handlePlayerError(player: ExoPlayer, error: PlaybackException) {
         if (player !== exoPlayer) return
+        // The player still holds the previous stream while the new source is
+        // being checked for 4K: never retry/attach anything from here, or the
+        // 4K gate would be bypassed.
+        if (gateJob?.isActive == true) return
         _isBuffering.value = false
         _isPlaying.value = false
         val detail = error.localizedMessage?.takeIf { it.isNotBlank() }
@@ -593,6 +820,9 @@ class SmartPlayerManager(private val context: Context) {
         exoPlayer = null
         _isPlaying.value = false
         _isBuffering.value = false
+        currentTracks = Tracks.EMPTY
+        activeLimits = null
+        _tracksState.value = PlayerTracksState()
     }
 
     /**
@@ -603,10 +833,25 @@ class SmartPlayerManager(private val context: Context) {
      * created a second one, exhausting the VPU (crash on RK3576 boxes).
      */
     fun suspendForBackground() {
+        appInBackground = true
         val active = exoPlayer ?: return
         currentStartPositionMs = runCatching { active.currentPosition }
             .getOrDefault(currentStartPositionMs)
             .coerceAtLeast(0L)
+        releasePlayer()
+    }
+
+    /**
+     * Full teardown when the owning activity is destroyed: releases the
+     * decoder and cancels any in-flight 4K check, so a probe that finishes
+     * late cannot create a player for a dead screen or leave a stale warning.
+     */
+    fun release() {
+        gateJob?.cancel()
+        gateJob = null
+        pendingPlayback = null
+        _fourKPrompt.value = null
+        gateScope.cancel()
         releasePlayer()
     }
 

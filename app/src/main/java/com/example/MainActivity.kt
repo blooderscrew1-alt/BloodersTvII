@@ -36,6 +36,7 @@ import com.example.data.tv.TvLauncherSyncOptions
 import com.example.data.tv.TvWebHistory
 import com.example.data.tv.TvWebLauncher
 import com.example.ui.components.AppTab
+import com.example.ui.components.FourKWarningDialog
 import com.example.ui.components.TopHeaderBar
 import com.example.ui.screens.AdultScreen
 import com.example.ui.screens.FullscreenPlayerScreen
@@ -119,7 +120,7 @@ class MainActivity : ComponentActivity() {
     override fun onDestroy() {
         super.onDestroy()
         if (::playerManager.isInitialized) {
-            playerManager.releasePlayer()
+            playerManager.release()
         }
     }
 }
@@ -273,7 +274,8 @@ fun MainApp(
             isLive = resolved.isLiveContent,
             title = resolved.name,
             headers = resolved.headers,
-            backups = resolved.backupStreams
+            backups = resolved.backupStreams,
+            category = resolved.category
         )
         fullscreenQueue = resolvedQueue
         fullscreenItem = resolved
@@ -434,4 +436,41 @@ fun MainApp(
             }
         }
     }
+
+    // 4K safety gate: shown above the catalog, the mini player and the
+    // fullscreen player alike, because every in-app source goes through
+    // SmartPlayerManager.
+    FourKPromptHost(
+        playerManager = playerManager,
+        primaryColor = primaryColor,
+        onLeaveFullscreen = {
+            fullscreenItem = null
+            fullscreenQueue = emptyList()
+        }
+    )
+}
+
+@Composable
+private fun FourKPromptHost(
+    playerManager: SmartPlayerManager,
+    primaryColor: Color,
+    onLeaveFullscreen: () -> Unit
+) {
+    val prompt by playerManager.fourKPrompt.collectAsState()
+    val current = prompt ?: return
+    FourKWarningDialog(
+        title = current.title,
+        primaryColor = primaryColor,
+        onOpenExternal = {
+            playerManager.openFourKExternal()
+            onLeaveFullscreen()
+        },
+        onTryInApp = {
+            playerManager.continueFourKPlayback()
+        },
+        onCancel = {
+            playerManager.cancelFourKPlayback()
+            onLeaveFullscreen()
+        }
+    )
 }

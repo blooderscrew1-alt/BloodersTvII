@@ -320,7 +320,8 @@ fun TelevisionScreen(
                 isLive = true,
                 title = item.name,
                 headers = item.headers,
-                backups = item.backupStreams
+                backups = item.backupStreams,
+                category = item.category
             )
         }
     }
@@ -529,7 +530,8 @@ fun TelevisionScreen(
                     isLive = true,
                     title = saved.name,
                     headers = saved.headers,
-                    backups = saved.backupStreams
+                    backups = saved.backupStreams,
+                    category = saved.category
                 )
             } else {
                 playerManager.stop()
@@ -557,7 +559,8 @@ fun TelevisionScreen(
                         isLive = true,
                         title = first.name,
                         headers = first.headers,
-                        backups = first.backupStreams
+                        backups = first.backupStreams,
+                        category = first.category
                     )
                 } else if (first.embedPlaybackUrl != null) {
                     playerManager.stop()

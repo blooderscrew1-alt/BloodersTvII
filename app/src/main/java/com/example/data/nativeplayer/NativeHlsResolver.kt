@@ -1,6 +1,7 @@
 package com.example.data.nativeplayer
 
 import com.example.data.network.HttpClients
+import com.example.data.player.FourKGate
 import com.example.data.player.PlaybackTuning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -87,11 +88,12 @@ object NativeHlsResolver {
                 .distinct()
             // Read every master playlist concurrently so several links do not
             // add up their round trips before the player can start.
+            val payloadIs4k = FourKGate.textAdvertises4k(html)
             val ladders = if (isTuki) {
                 emptyMap()
             } else {
                 coroutineScope {
-                    cleaned.map { raw -> async { raw to variantLadder(raw, pageUrl) } }
+                    cleaned.map { raw -> async { raw to analyzeLadder(raw, pageUrl) } }
                         .awaitAll()
                         .toMap()
                 }
@@ -102,26 +104,39 @@ object NativeHlsResolver {
                     // TukiPlay keeps its session-protected proxy/CDN URL
                     // untouched: probing it without the edge-data cookie
                     // resolves to URLs ExoPlayer cannot open.
-                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_DIRECT)
+                    candidates += NativeStreamCandidate(
+                        raw, referer, UA, LABEL_DIRECT,
+                        is4k = payloadIs4k || FourKGate.labelIndicates4k(raw)
+                    )
                     continue
                 }
                 // Offer every rendition of the master from highest to lowest,
                 // then the master itself as last resort. The player starts at
                 // the maximum quality, but can step down quickly if the device
                 // or connection cannot sustain it instead of looping forever.
-                val ladder = ladders[raw].orEmpty()
-                if (ladder.isNotEmpty()) {
-                    for (variantUrl in ladder) {
+                val ladder = ladders[raw]
+                val playable = ladder?.playableVariants.orEmpty()
+                if (playable.isNotEmpty()) {
+                    for (variant in playable) {
                         candidates += NativeStreamCandidate(
-                            variantUrl,
+                            variant.url,
                             referer,
                             UA,
-                            LABEL_QUALITY
+                            LABEL_QUALITY,
+                            is4k = PlaybackTuning.is4kVideo(variant.width, variant.height) ||
+                                FourKGate.labelIndicates4k(variant.url) || payloadIs4k
                         )
                     }
-                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_MASTER)
+                    candidates += NativeStreamCandidate(
+                        raw, referer, UA, LABEL_MASTER,
+                        is4k = ladder?.offers4k == true || payloadIs4k
+                    )
                 } else {
-                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_DIRECT)
+                    candidates += NativeStreamCandidate(
+                        raw, referer, UA, LABEL_DIRECT,
+                        is4k = ladder?.offers4k == true || payloadIs4k ||
+                            FourKGate.labelIndicates4k(raw)
+                    )
                 }
             }
             candidates.distinctBy { it.url }
@@ -169,11 +184,12 @@ object NativeHlsResolver {
                 .map { it.trim() }
                 .filter { it.startsWith("http", true) }
                 .distinct()
+            val payloadIs4k = FourKGate.textAdvertises4k(html)
             val ladders = if (isTuki) {
                 emptyMap()
             } else {
                 coroutineScope {
-                    cleaned.map { raw -> async { raw to variantLadder(raw, referer) } }
+                    cleaned.map { raw -> async { raw to analyzeLadder(raw, referer) } }
                         .awaitAll()
                         .toMap()
                 }
@@ -181,22 +197,35 @@ object NativeHlsResolver {
             val candidates = mutableListOf<NativeStreamCandidate>()
             for (raw in cleaned) {
                 if (isTuki) {
-                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_DIRECT)
+                    candidates += NativeStreamCandidate(
+                        raw, referer, UA, LABEL_DIRECT,
+                        is4k = payloadIs4k || FourKGate.labelIndicates4k(raw)
+                    )
                     continue
                 }
-                val ladder = ladders[raw].orEmpty()
-                if (ladder.isNotEmpty()) {
-                    for (variantUrl in ladder) {
+                val ladder = ladders[raw]
+                val playable = ladder?.playableVariants.orEmpty()
+                if (playable.isNotEmpty()) {
+                    for (variant in playable) {
                         candidates += NativeStreamCandidate(
-                            variantUrl,
+                            variant.url,
                             referer,
                             UA,
-                            LABEL_QUALITY
+                            LABEL_QUALITY,
+                            is4k = PlaybackTuning.is4kVideo(variant.width, variant.height) ||
+                                FourKGate.labelIndicates4k(variant.url) || payloadIs4k
                         )
                     }
-                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_MASTER)
+                    candidates += NativeStreamCandidate(
+                        raw, referer, UA, LABEL_MASTER,
+                        is4k = ladder?.offers4k == true || payloadIs4k
+                    )
                 } else {
-                    candidates += NativeStreamCandidate(raw, referer, UA, LABEL_DIRECT)
+                    candidates += NativeStreamCandidate(
+                        raw, referer, UA, LABEL_DIRECT,
+                        is4k = ladder?.offers4k == true || payloadIs4k ||
+                            FourKGate.labelIndicates4k(raw)
+                    )
                 }
             }
             candidates.distinctBy { it.url }
@@ -272,29 +301,55 @@ object NativeHlsResolver {
 
     /**
      * Every rendition advertised by a master playlist, ordered from highest
-     * quality to lowest (resolution first, then bandwidth). Returns an empty
-     * list when [url] is not a readable master playlist. Relative paths are
-     * resolved against the final URL after redirects.
+     * quality to lowest (resolution first, then bandwidth). Unlike
+     * [variantLadder] the list is kept even when the master has a separate
+     * audio rendition, so the caller can still tell that the stream offers 4K
+     * and warn before playing it.
      */
-    internal fun variantLadder(url: String, referer: String): List<String> {
-        if (!url.contains(".m3u8", true)) return emptyList()
-        val fetched = runCatching { getWithFinalUrl(url, referer) }.getOrNull() ?: return emptyList()
+    internal data class LadderInfo(
+        val variants: List<Variant>,
+        val separateAudio: Boolean
+    ) {
+        val offers4k: Boolean
+            get() = variants.any { PlaybackTuning.is4kVideo(it.width, it.height) }
+
+        /**
+         * Fixed video renditions drop the separate audio track of the master
+         * (the variant playlist only carries video segments). In that case the
+         * caller must play the master URL to keep the audio.
+         */
+        val playableVariants: List<Variant>
+            get() = if (separateAudio) emptyList() else variants
+    }
+
+    internal fun analyzeLadder(url: String, referer: String): LadderInfo? {
+        if (!url.contains(".m3u8", true)) return null
+        val fetched = runCatching { getWithFinalUrl(url, referer) }.getOrNull() ?: return null
         val (playlist, finalUrl) = fetched
-        if (!playlist.contains("#EXT-X-STREAM-INF", true)) return emptyList()
-        // Fixed video renditions drop the separate audio track of this master
-        // (the variant playlist only carries video segments). Leave the ladder
-        // empty so the caller plays the master URL and keeps the audio.
-        if (hasSeparateAudio(playlist)) return emptyList()
+        if (!playlist.contains("#EXT-X-STREAM-INF", true)) return null
         val variants = parseVariants(playlist, finalUrl)
-        if (variants.isEmpty()) return emptyList()
-        return variants
             .sortedWith(
                 compareByDescending<Variant> { it.width.toLong() * it.height.toLong() }
                     .thenByDescending { it.bandwidth }
             )
-            .map { it.url }
-            .distinct()
+        if (variants.isEmpty()) return null
+        return LadderInfo(
+            variants = variants,
+            separateAudio = hasSeparateAudio(playlist)
+        )
     }
+
+    /**
+     * Concrete rendition URLs of a master playlist, highest quality first.
+     * Empty when [url] is not a readable master or it needs the master itself
+     * to keep its separate audio track.
+     */
+    internal fun variantLadder(url: String, referer: String): List<String> =
+        analyzeLadder(url, referer)
+            ?.playableVariants
+            ?.map { it.url }
+            ?.distinct()
+            .orEmpty()
 
     /**
      * Returns the body plus the final URL after redirects, used to resolve

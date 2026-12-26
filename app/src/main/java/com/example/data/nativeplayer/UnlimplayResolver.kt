@@ -1,6 +1,7 @@
 package com.example.data.nativeplayer
 
 import com.example.data.network.HttpClients
+import com.example.data.player.FourKGate
 import com.example.data.player.PlaybackTuning
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -34,7 +35,8 @@ object UnlimplayResolver {
         val url: String,
         val referer: String,
         val userAgent: String,
-        val label: String = ""
+        val label: String = "",
+        val is4k: Boolean = false
     )
 
     private const val REFERER = "https://unlimplay.com/"
@@ -66,7 +68,8 @@ object UnlimplayResolver {
         val bandwidth: Long,
         val isMaster: Boolean,
         val variantUrl: String? = null,
-        val variantUrls: List<String> = emptyList()
+        val variantUrls: List<String> = emptyList(),
+        val is4k: Boolean = false
     )
 
     private data class RankedStream(
@@ -143,7 +146,8 @@ object UnlimplayResolver {
                                     NativeHlsResolver.LABEL_QUALITY
                                 } else {
                                     NativeHlsResolver.LABEL_DIRECT
-                                }
+                                },
+                                is4k = q.is4k || FourKGate.labelIndicates4k(candidate.url)
                             ),
                             quality = q,
                             originalUrl = candidate.url
@@ -170,13 +174,15 @@ object UnlimplayResolver {
                                 it,
                                 REFERER,
                                 MOBILE_UA,
-                                NativeHlsResolver.LABEL_QUALITY
+                                NativeHlsResolver.LABEL_QUALITY,
+                                is4k = item.quality.is4k
                             )
                         } + NativeStream(
                             item.originalUrl,
                             REFERER,
                             MOBILE_UA,
-                            NativeHlsResolver.LABEL_MASTER
+                            NativeHlsResolver.LABEL_MASTER,
+                            is4k = item.quality.is4k
                         )
                     } else {
                         listOf(item.stream)
@@ -189,28 +195,36 @@ object UnlimplayResolver {
             // of the legacy EMBEDS object. Use the shared extractor so native
             // mode does not silently fall back to the iframe in that case.
             NativeHlsResolver.extractBestVariantFromText(html, pageUrl, limits)?.let {
-                val ladder = NativeHlsResolver.variantLadder(it, REFERER)
-                if (ladder.isNotEmpty()) {
-                    resolved += ladder.map { variantUrl ->
+                val ladder = NativeHlsResolver.analyzeLadder(it, REFERER)
+                val offers4k = ladder?.offers4k == true ||
+                    FourKGate.textAdvertises4k(html) ||
+                    FourKGate.labelIndicates4k(it)
+                val playable = ladder?.playableVariants.orEmpty()
+                if (playable.isNotEmpty()) {
+                    resolved += playable.map { variant ->
                         NativeStream(
-                            variantUrl,
+                            variant.url,
                             REFERER,
                             MOBILE_UA,
-                            NativeHlsResolver.LABEL_QUALITY
+                            NativeHlsResolver.LABEL_QUALITY,
+                            is4k = PlaybackTuning.is4kVideo(variant.width, variant.height) ||
+                                offers4k
                         )
                     }
                     resolved += NativeStream(
                         it,
                         REFERER,
                         MOBILE_UA,
-                        NativeHlsResolver.LABEL_MASTER
+                        NativeHlsResolver.LABEL_MASTER,
+                        is4k = offers4k
                     )
                 } else {
                     resolved += NativeStream(
                         it,
                         REFERER,
                         MOBILE_UA,
-                        NativeHlsResolver.LABEL_DIRECT
+                        NativeHlsResolver.LABEL_DIRECT,
+                        is4k = offers4k
                     )
                 }
             }
@@ -462,7 +476,8 @@ object UnlimplayResolver {
                 emptyList()
             } else {
                 variants.map { it.url }.distinct()
-            }
+            },
+            is4k = best?.let { PlaybackTuning.is4kVideo(it.width, it.height) } ?: false
         )
     }
 }

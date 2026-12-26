@@ -41,12 +41,12 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FormatListBulleted
-import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PictureInPicture
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
@@ -90,6 +90,7 @@ import com.example.data.model.VideoFitMode
 import com.example.data.player.ExternalPlayerManager
 import com.example.data.player.SmartPlayerManager
 import com.example.data.repository.IptvRepository
+import com.example.ui.components.TrackSelectionDialog
 import com.example.ui.components.VideoFitDialog
 import com.example.ui.components.VideoPlayerView
 import com.example.ui.components.VideoShareDialog
@@ -116,6 +117,7 @@ fun FullscreenPlayerScreen(
     val videoAspectRatio by playerManager.videoAspectRatio.collectAsState()
     val videoFitMode by repository.videoFitMode.collectAsState()
     val mp2Audio by playerManager.mp2Audio.collectAsState()
+    val trackState by playerManager.tracksState.collectAsState()
     // Position/duration are collected only by the small progress bar below.
     // Collecting them here recomposed the whole player tree every second.
     val playbackEnded by playerManager.playbackEnded.collectAsState()
@@ -125,6 +127,7 @@ fun FullscreenPlayerScreen(
     val isSeriesContent = activeItem.type == ItemType.SERIES
     var showControls by remember { mutableStateOf(true) }
     var showChannelDrawer by remember { mutableStateOf(false) }
+    var showTracksDialog by remember { mutableStateOf(false) }
     var showFitDialog by remember { mutableStateOf(false) }
     var openedExternalFor by remember { mutableStateOf<String?>(null) }
     var showShareDialog by remember { mutableStateOf(false) }
@@ -138,9 +141,15 @@ fun FullscreenPlayerScreen(
 
     val hasCenterRow = !activeItem.isLiveContent
     // Row 0: Back/Share, row 1: seeking/play (VOD only),
-    // last row: list/other app/fit/close.
-    val rowSizes = if (hasCenterRow) intArrayOf(2, 3, 4) else intArrayOf(2, 4)
+    // last row: list/other app/tracks/fit/close.
+    val rowSizes = if (hasCenterRow) intArrayOf(2, 3, 5) else intArrayOf(2, 5)
     val bottomRow = rowSizes.lastIndex
+
+    // Badge of the bottom bar: the current resolution ("1080p", "4K"...) when
+    // known, falling back to the historic "HD" label for unknown metadata.
+    val qualityBadge = trackState.currentQualityLabel
+        ?.takeIf { it.endsWith("p") || it.endsWith("K") }
+        ?: "HD"
 
     val screenAspectRatio = if (configuration.screenHeightDp > 0) {
         configuration.screenWidthDp.toFloat() / configuration.screenHeightDp.toFloat()
@@ -233,7 +242,8 @@ fun FullscreenPlayerScreen(
             isLive = resolved.isLiveContent,
             title = resolved.name,
             headers = resolved.headers,
-            backups = resolved.backupStreams
+            backups = resolved.backupStreams,
+            category = resolved.category
         )
     }
 
@@ -293,8 +303,9 @@ fun FullscreenPlayerScreen(
             selectedRow == bottomRow -> when (selectedCol) {
                 0 -> showChannelDrawer = true
                 1 -> openExternalPlayer()
-                2 -> showFitDialog = true
-                3 -> onClose()
+                2 -> showTracksDialog = true
+                3 -> showFitDialog = true
+                4 -> onClose()
             }
         }
     }
@@ -381,26 +392,33 @@ fun FullscreenPlayerScreen(
 
     // Auto hide controls after a few idle seconds. Every D-pad press inside
     // the bar bumps controlsInteraction, so navigation never races the timer.
-    LaunchedEffect(showControls, showChannelDrawer, controlsInteraction) {
-        if (showControls && !showChannelDrawer) {
+    // The tracks dialog pauses the timer so closing it does not leave the bar
+    // hidden and the remote without a target.
+    LaunchedEffect(showControls, showChannelDrawer, showTracksDialog, controlsInteraction) {
+        if (showControls && !showChannelDrawer && !showTracksDialog) {
             delay(6000)
             showControls = false
         }
     }
 
     // The bar is driven by the container itself (index-based selection), so
-    // the root keeps the D-pad focus. The drawer keeps real Compose focus.
-    LaunchedEffect(showControls, showChannelDrawer) {
-        if (showControls && !showChannelDrawer) {
-            // Start on the safest action: Play/Pausa on VOD, channel list on
-            // live, so a stray OK does not leave the player.
-            selectedRow = if (hasCenterRow) 1 else bottomRow
-            selectedCol = if (hasCenterRow) 1 else 0
-            delay(80)
-            runCatching { rootFocusRequester.requestFocus() }
-        } else if (showChannelDrawer) {
-            delay(100)
-            runCatching { drawerFocusRequester.requestFocus() }
+    // the root keeps the D-pad focus. The drawer and dialogs keep real Compose
+    // focus; when the tracks dialog closes the root takes it back.
+    LaunchedEffect(showControls, showChannelDrawer, showTracksDialog) {
+        when {
+            showTracksDialog -> Unit
+            showChannelDrawer -> {
+                delay(100)
+                runCatching { drawerFocusRequester.requestFocus() }
+            }
+            showControls -> {
+                // Start on the safest action: Play/Pausa on VOD, channel list on
+                // live, so a stray OK does not leave the player.
+                selectedRow = if (hasCenterRow) 1 else bottomRow
+                selectedCol = if (hasCenterRow) 1 else 0
+                delay(80)
+                runCatching { rootFocusRequester.requestFocus() }
+            }
         }
     }
 
@@ -427,6 +445,10 @@ fun FullscreenPlayerScreen(
     // Back always reveals the icon menu. Only a quick second press leaves the
     // player, so an accidental Back cannot interrupt playback.
     BackHandler {
+        if (showTracksDialog) {
+            showTracksDialog = false
+            return@BackHandler
+        }
         if (showShareDialog) {
             showShareDialog = false
             return@BackHandler
@@ -851,12 +873,27 @@ fun FullscreenPlayerScreen(
                                 shape = RoundedCornerShape(6.dp)
                             )
 
+                            // Audio track and video quality of the current
+                            // stream (only really applies when the source
+                            // offers alternatives; the dialog says so when not).
+                            PlayerMenuButton(
+                                icon = Icons.Default.Tune,
+                                description = "Pistas de audio y calidad de vídeo",
+                                selected = selectedRow == bottomRow && selectedCol == 2,
+                                primaryColor = primaryColor,
+                                onClick = { showTracksDialog = true },
+                                diameter = 36.dp,
+                                iconSize = 18.dp,
+                                shape = RoundedCornerShape(6.dp),
+                                filled = showTracksDialog
+                            )
+
                             // Sin barras negras: abre las opciones de detección
                             // y estirado/relleno del video.
                             PlayerMenuButton(
                                 icon = Icons.Default.AspectRatio,
                                 description = "Sin barras negras: ${videoFitMode.label}",
-                                selected = selectedRow == bottomRow && selectedCol == 2,
+                                selected = selectedRow == bottomRow && selectedCol == 3,
                                 primaryColor = primaryColor,
                                 onClick = { showFitDialog = true },
                                 diameter = 36.dp,
@@ -865,7 +902,8 @@ fun FullscreenPlayerScreen(
                                 filled = videoFitMode.isActive
                             )
 
-                            // HD badge
+                            // Quality badge: shows the rendition being played
+                            // ("1080p", "4K"...) and falls back to "HD".
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
@@ -873,7 +911,7 @@ fun FullscreenPlayerScreen(
                                     .padding(horizontal = 7.dp, vertical = 6.dp)
                             ) {
                                 Text(
-                                    text = "HD",
+                                    text = qualityBadge,
                                     color = Color.White,
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold
@@ -884,7 +922,7 @@ fun FullscreenPlayerScreen(
                             PlayerMenuButton(
                                 icon = Icons.Default.PictureInPicture,
                                 description = "Cerrar pantalla completa",
-                                selected = selectedRow == bottomRow && selectedCol == 3,
+                                selected = selectedRow == bottomRow && selectedCol == 4,
                                 primaryColor = primaryColor,
                                 onClick = onClose,
                                 diameter = 36.dp,
@@ -902,6 +940,16 @@ fun FullscreenPlayerScreen(
                 url = activeItem.streamUrl,
                 title = activeItem.name,
                 onDismiss = { showShareDialog = false }
+            )
+        }
+
+        if (showTracksDialog) {
+            TrackSelectionDialog(
+                state = trackState,
+                primaryColor = primaryColor,
+                onSelectAudio = { playerManager.selectAudioTrack(it) },
+                onSelectVideo = { playerManager.selectVideoTrack(it) },
+                onDismiss = { showTracksDialog = false }
             )
         }
 

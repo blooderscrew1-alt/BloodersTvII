@@ -13,7 +13,13 @@ data class NativeStreamCandidate(
     val url: String,
     val referer: String = "",
     val userAgent: String = "",
-    val label: String = ""
+    val label: String = "",
+    /**
+     * True when the resolver knows this link plays a 4K rendition (or is a
+     * master playlist that offers one). [com.example.player.NativeHlsActivity]
+     * uses it to warn before creating the hardware decoder.
+     */
+    val is4k: Boolean = false
 ) : Serializable {
     fun isPlayable(): Boolean = url.startsWith("http", ignoreCase = true)
 }
