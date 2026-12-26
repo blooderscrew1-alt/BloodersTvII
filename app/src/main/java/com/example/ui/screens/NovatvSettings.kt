@@ -27,7 +27,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -58,6 +57,7 @@ import com.example.data.repository.IptvRepository
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.ui.components.TvOutlinedTextField
 
 /**
  * Ajustes de Magis dentro de "Fuentes de video":
@@ -304,7 +304,7 @@ fun NovatvSettingsContent(
                 }
 
                 if (addType != "addon") {
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
                         label = { Text("Nombre (opcional)") },
@@ -315,7 +315,7 @@ fun NovatvSettingsContent(
                     )
                 }
 
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = url,
                     onValueChange = { url = it },
                     label = {
@@ -337,7 +337,7 @@ fun NovatvSettingsContent(
 
                 if (addType == "xtream") {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        TvOutlinedTextField(
                             value = username,
                             onValueChange = { username = it },
                             label = { Text("Usuario") },
@@ -346,7 +346,7 @@ fun NovatvSettingsContent(
                             shape = RoundedCornerShape(8.dp),
                             modifier = Modifier.weight(1f)
                         )
-                        OutlinedTextField(
+                        TvOutlinedTextField(
                             value = password,
                             onValueChange = { password = it },
                             label = { Text("Contraseña") },
@@ -358,7 +358,7 @@ fun NovatvSettingsContent(
                         )
                     }
                 } else if (addType == "api") {
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = password,
                         onValueChange = { password = it },
                         label = { Text("Token (opcional)") },

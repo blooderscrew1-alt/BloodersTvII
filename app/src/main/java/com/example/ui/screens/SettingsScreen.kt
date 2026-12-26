@@ -39,7 +39,6 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -78,6 +77,7 @@ import com.example.ui.components.rememberUpdateController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.ui.components.TvOutlinedTextField
 
 @Composable
 fun SettingsScreen(
@@ -342,7 +342,7 @@ fun SettingsScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        OutlinedTextField(
+                        TvOutlinedTextField(
                             value = newPinText,
                             onValueChange = { if (it.length <= 4) newPinText = it },
                             label = { Text("Nuevo PIN (4 nÃºmeros)") },

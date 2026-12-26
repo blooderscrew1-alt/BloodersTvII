@@ -38,7 +38,6 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -111,6 +110,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.ui.components.TvOutlinedTextField
 
 @Composable
 fun SearchScreen(
@@ -839,7 +839,7 @@ fun SearchScreen(
             .padding(horizontal = 20.dp, vertical = 14.dp)
     ) {
         if (isSearchBarVisible) {
-            OutlinedTextField(
+            TvOutlinedTextField(
             value = query,
             onValueChange = { newValue ->
                 query = newValue
@@ -921,7 +921,6 @@ fun SearchScreen(
             modifier = Modifier
                 .widthIn(max = 900.dp)
                 .fillMaxWidth()
-                .focusRequester(searchFieldFocusRequester)
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
                         focusManager.clearFocus(force = true)
@@ -931,7 +930,10 @@ fun SearchScreen(
                         false
                     }
                 }
-                .testTag("iptv_search_input")
+                .testTag("iptv_search_input"),
+            // Focuses the field (without opening the keyboard) when the
+            // search bar is reopened from the results header.
+            focusRequester = searchFieldFocusRequester
         )
         }
 

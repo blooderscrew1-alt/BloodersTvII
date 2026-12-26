@@ -27,7 +27,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,6 +52,7 @@ import com.example.data.unlimplay.UnlimplayConfigStore
 import com.example.data.unlimplay.UnlimplayRepository
 import com.example.data.unlimplay.UnlimplayType
 import kotlinx.coroutines.launch
+import com.example.ui.components.TvOutlinedTextField
 
 @Composable
 fun UnlimplaySettingsContent(
@@ -117,7 +117,7 @@ fun UnlimplaySettingsContent(
                         )
                     }
 
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
                         label = { Text("TMDB API Key (v3)", fontSize = 11.sp) },
@@ -142,7 +142,7 @@ fun UnlimplaySettingsContent(
                             .testTag("unlimplay_api_key")
                     )
 
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = baseUrl,
                         onValueChange = { baseUrl = it },
                         label = { Text("URL base del embed", fontSize = 11.sp) },

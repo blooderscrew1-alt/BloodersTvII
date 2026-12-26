@@ -27,7 +27,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,6 +52,7 @@ import com.example.data.vimeus.VimeusConfigStore
 import com.example.data.vimeus.VimeusRepository
 import com.example.data.vimeus.VimeusType
 import kotlinx.coroutines.launch
+import com.example.ui.components.TvOutlinedTextField
 
 @Composable
 fun VimeusSettingsContent(
@@ -119,7 +119,7 @@ fun VimeusSettingsContent(
                         )
                     }
 
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
                         label = { Text("API Key (X-API-Key)", fontSize = 11.sp) },
@@ -144,7 +144,7 @@ fun VimeusSettingsContent(
                             .testTag("vimeus_api_key")
                     )
 
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = viewKey,
                         onValueChange = { viewKey = it },
                         label = { Text("View Key (embed)", fontSize = 11.sp) },
@@ -169,7 +169,7 @@ fun VimeusSettingsContent(
                             .testTag("vimeus_view_key")
                     )
 
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = baseUrl,
                         onValueChange = { baseUrl = it },
                         label = { Text("URL base", fontSize = 11.sp) },

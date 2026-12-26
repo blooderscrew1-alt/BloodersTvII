@@ -22,7 +22,14 @@ class ExampleRobolectricTest {
   @Test
   fun `launch MainActivity`() {
     val controller = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).setup()
-    org.junit.Assert.assertNotNull(controller.get())
+    try {
+      org.junit.Assert.assertNotNull(controller.get())
+    } finally {
+      // Destroy the activity so its Compose/effect coroutines do not leak into
+      // the next Robolectric tests (they keep the main looper busy and break
+      // Compose UI tests that wait for idle).
+      controller.pause().stop().destroy()
+    }
   }
 
   @Test

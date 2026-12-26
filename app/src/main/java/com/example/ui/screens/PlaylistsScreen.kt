@@ -42,7 +42,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
@@ -85,6 +84,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import com.example.ui.components.TvOutlinedTextField
 
 @Composable
 fun PlaylistsScreen(
@@ -663,7 +663,7 @@ fun AddPlaylistDialog(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = playlistName,
                     onValueChange = { playlistName = it },
                     label = { Text("Nombre de la lista (opcional)") },
@@ -675,7 +675,7 @@ fun AddPlaylistDialog(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 if (selectedTab == 0) {
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = m3uUrl,
                         onValueChange = { m3uUrl = it },
                         label = {
@@ -705,7 +705,7 @@ fun AddPlaylistDialog(
                             .padding(vertical = 8.dp)
                     )
                 } else {
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = xtreamHost,
                         onValueChange = { xtreamHost = it },
                         label = { Text("Servidor (ej: http://dominio.tv:8080)") },
@@ -717,7 +717,7 @@ fun AddPlaylistDialog(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
+                        TvOutlinedTextField(
                             value = xtreamUser,
                             onValueChange = { xtreamUser = it },
                             label = { Text("Usuario") },
@@ -726,7 +726,7 @@ fun AddPlaylistDialog(
                             modifier = Modifier.weight(1f)
                         )
 
-                        OutlinedTextField(
+                        TvOutlinedTextField(
                             value = xtreamPass,
                             onValueChange = { xtreamPass = it },
                             label = { Text("Clave") },

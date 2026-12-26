@@ -28,7 +28,6 @@ import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -134,7 +133,7 @@ fun PlaylistEditorDialog(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            OutlinedTextField(
+            TvOutlinedTextField(
                 value = name,
                 onValueChange = { name = it },
                 label = { Text("Nombre de la lista") },
@@ -331,7 +330,7 @@ fun PlaylistEditorDialog(
             onDismissRequest = { renamingCategory = null },
             title = { Text("Renombrar categoría") },
             text = {
-                OutlinedTextField(
+                TvOutlinedTextField(
                     value = renameValue,
                     onValueChange = { renameValue = it },
                     singleLine = true,

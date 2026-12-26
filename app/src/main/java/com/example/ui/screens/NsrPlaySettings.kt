@@ -29,7 +29,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -57,6 +56,7 @@ import com.example.data.nsrplay.NsrPlayConfigStore
 import com.example.data.nsrplay.NsrPlayException
 import com.example.data.nsrplay.NsrPlayRepository
 import kotlinx.coroutines.launch
+import com.example.ui.components.TvOutlinedTextField
 
 @Composable
 fun NsrPlaySettingsContent(
@@ -122,7 +122,7 @@ fun NsrPlaySettingsContent(
                         )
                     }
 
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = apiKey,
                         onValueChange = { apiKey = it },
                         label = { Text("API Key de NSRPlay") },
@@ -157,7 +157,7 @@ fun NsrPlaySettingsContent(
                         fontSize = 10.sp
                     )
 
-                    OutlinedTextField(
+                    TvOutlinedTextField(
                         value = baseUrl,
                         onValueChange = { baseUrl = it },
                         label = { Text("URL del servicio NSRPlay") },
