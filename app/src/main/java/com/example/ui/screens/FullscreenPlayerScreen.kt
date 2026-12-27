@@ -98,6 +98,9 @@ import com.example.webplayer.PlayerWebActivity
 import kotlinx.coroutines.delay
 import kotlin.math.abs
 
+/** How often the playback position is persisted while watching (seconds). */
+private const val PLAYBACK_HISTORY_INTERVAL_SECONDS = 15
+
 @OptIn(UnstableApi::class)
 @Composable
 fun FullscreenPlayerScreen(
@@ -372,20 +375,43 @@ fun FullscreenPlayerScreen(
         }
     }
 
-    // Auto record watch history periodically. Throttled so a 500 ms position
-    // tick does not write SharedPreferences twice per second.
+    // Auto record watch history periodically. The 1 s position tick only keeps
+    // an in-memory snapshot (so the exact position is saved on exit); the
+    // history itself is persisted every 15 s. Writing it every 3 s re-ran the
+    // Android TV launcher sync (provider queries + row updates) and a JSON
+    // serialisation of the whole history several times per minute while
+    // playing, which kept CPU and IO busy on low-end boxes for no benefit.
+    val playbackSnapshot = remember { mutableStateOf<Pair<PlaylistItem, Long>?>(null) }
     LaunchedEffect(activeItem) {
-        if (!activeItem.isLiveContent) {
-            while (true) {
-                delay(3000)
+        playbackSnapshot.value = null
+        if (activeItem.isLiveContent) return@LaunchedEffect
+        var ticksSinceSave = 0
+        while (true) {
+            delay(1000)
+            val position = playerManager.currentPosition.value
+            if (position > 0L) playbackSnapshot.value = activeItem to position
+            ticksSinceSave++
+            if (ticksSinceSave >= PLAYBACK_HISTORY_INTERVAL_SECONDS) {
                 val duration = playerManager.duration.value
-                if (duration > 0L) {
-                    repository.recordWatchHistory(
-                        activeItem,
-                        playerManager.currentPosition.value,
-                        duration
-                    )
+                if (duration > 0L && position > 0L) {
+                    ticksSinceSave = 0
+                    repository.recordWatchHistory(activeItem, position, duration)
                 }
+            }
+        }
+    }
+    // Final save when the player closes or switches to another episode, so the
+    // 15 s persistence interval never loses the exact resume position.
+    DisposableEffect(activeItem.id) {
+        onDispose {
+            val snapshot = playbackSnapshot.value ?: return@onDispose
+            val duration = playerManager.duration.value
+            if (snapshot.first.id == activeItem.id &&
+                !snapshot.first.isLiveContent &&
+                duration > 0L &&
+                snapshot.second > 0L
+            ) {
+                repository.recordWatchHistory(snapshot.first, snapshot.second, duration)
             }
         }
     }

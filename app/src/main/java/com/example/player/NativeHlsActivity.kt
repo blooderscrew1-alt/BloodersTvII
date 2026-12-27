@@ -380,6 +380,8 @@ class NativeHlsActivity : Activity() {
                     val userAgent = candidate?.userAgent.orEmpty().ifBlank { playbackUserAgent }
                     if (referer.isNotBlank()) put("Referer", referer)
                     if (userAgent.isNotBlank()) put("User-Agent", userAgent)
+                    val cookie = candidate?.cookie.orEmpty()
+                    if (cookie.isNotBlank()) put("Cookie", cookie)
                 }
                 withContext(Dispatchers.IO) {
                     FourKGate.probeHlsAdvertises4k(url, headers)
@@ -518,15 +520,20 @@ class NativeHlsActivity : Activity() {
         // idempotent GETs and resolves IPv4 first (the shared API tuning),
         // which stops the silent network stalls seen after a few minutes on
         // TV boxes with broken IPv6 routes.
+        val requestProperties = linkedMapOf(
+            "Referer" to effectiveReferer,
+            "Origin" to effectiveReferer.trimEnd('/'),
+            "Accept" to "*/*"
+        )
+        // TukiPlay's proxy stream is bound to the PHPSESSID cookie created
+        // while resolving the embed; the CDN fallback needs no cookie.
+        if (!useAlternateHeaders) {
+            val cookie = candidate?.cookie.orEmpty()
+            if (cookie.isNotBlank()) requestProperties["Cookie"] = cookie
+        }
         val http = OkHttpDataSource.Factory(HttpClients.stream)
             .setUserAgent(effectiveUserAgent)
-            .setDefaultRequestProperties(
-                mapOf(
-                    "Referer" to effectiveReferer,
-                    "Origin" to effectiveReferer.trimEnd('/'),
-                    "Accept" to "*/*"
-                )
-            )
+            .setDefaultRequestProperties(requestProperties)
         val source = HlsMediaSource.Factory(http)
             .setAllowChunklessPreparation(true)
             // Retry transient segment/playlist failures a few times with
@@ -642,8 +649,14 @@ class NativeHlsActivity : Activity() {
     private fun handleTransportFailure(positionMs: Long) {
         if (refreshing) return
         val current = candidates.getOrNull(candidateIndex)
-        if (retryAttempts < 1 && current?.label != NativeHlsResolver.LABEL_QUALITY) {
+        val needsExactHeaders = current?.exactHeaders == true || !current?.cookie.isNullOrBlank()
+        if (retryAttempts < 1 && current?.label != NativeHlsResolver.LABEL_QUALITY &&
+            !needsExactHeaders
+        ) {
             // Try the same direct/master link with alternate headers first.
+            // Providers that hand over exact headers (TukiPlay) skip this:
+            // replacing their Referer/Origin/User-Agent or dropping their
+            // session cookie can only make the request fail.
             retryAttempts++
             useAlternateHeaders = true
             recreatePlayer(positionMs)

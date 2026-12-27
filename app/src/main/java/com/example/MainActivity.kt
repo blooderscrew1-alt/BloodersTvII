@@ -28,11 +28,13 @@ import com.example.data.iptv.IptvEpisode
 import com.example.data.iptv.IptvSeriesGrouping
 import com.example.data.model.PlaylistItem
 import com.example.data.model.ItemType
+import com.example.data.model.WatchHistoryItem
 import com.example.data.player.SmartPlayerManager
 import com.example.data.repository.IptvRepository
 import com.example.data.tv.TvLauncherContent
 import com.example.data.tv.TvLauncherSync
 import com.example.data.tv.TvLauncherSyncOptions
+import com.example.data.tv.TvWebEntry
 import com.example.data.tv.TvWebHistory
 import com.example.data.tv.TvWebLauncher
 import com.example.ui.components.AppTab
@@ -165,7 +167,13 @@ private fun LauncherSyncEffect(repository: IptvRepository) {
     }
 
     // Keep the Android TV launcher rows fresh. The delay debounces the
-    // bursts of history writes produced while seeking in the player.
+    // bursts of history writes produced while seeking in the player, and the
+    // signature check skips the whole TvProvider reconciliation (row queries,
+    // updates of every card and the recommendations/live rows) when nothing
+    // the launcher actually shows has changed. The watch history is persisted
+    // every 15 s while watching; before, each of those writes re-ran the full
+    // sync even though only a few seconds of progress differed.
+    val lastSyncedSignature = remember { arrayOfNulls<String>(1) }
     LaunchedEffect(
         contentLoaded,
         launcherSyncEnabled,
@@ -177,22 +185,79 @@ private fun LauncherSyncEffect(repository: IptvRepository) {
         webHistory
     ) {
         if (!contentLoaded) return@LaunchedEffect
+        val options = TvLauncherSyncOptions(
+            enabled = launcherSyncEnabled,
+            liveRowEnabled = launcherLiveRowEnabled,
+            favoritesRowEnabled = launcherFavoritesRowEnabled
+        )
+        val signature = launcherSyncSignature(
+            history = launcherHistory,
+            items = launcherItems,
+            favorites = launcherFavorites,
+            webHistory = webHistory,
+            options = options
+        )
+        if (lastSyncedSignature[0] == signature) return@LaunchedEffect
         delay(700)
+        // Re-check after the debounce: a newer recomposition may have already
+        // superseded this effect (which would then be cancelled anyway).
         withContext(Dispatchers.IO) {
             TvLauncherSync.sync(
                 context = appContext,
                 history = launcherHistory,
                 items = launcherItems,
                 favorites = launcherFavorites,
-                options = TvLauncherSyncOptions(
-                    enabled = launcherSyncEnabled,
-                    liveRowEnabled = launcherLiveRowEnabled,
-                    favoritesRowEnabled = launcherFavoritesRowEnabled
-                ),
+                options = options,
                 webHistory = webHistory
             )
         }
+        lastSyncedSignature[0] = signature
     }
+}
+
+/** Progress granularity for the launcher "Seguir viendo" bar. */
+private const val LAUNCHER_POSITION_BUCKET_MS = 60_000L
+
+/**
+ * Fingerprint of everything the Android TV launcher rows are built from.
+ * Playback positions are grouped in one-minute buckets and wall-clock
+ * timestamps are ignored, so ordinary playback progress does not re-trigger
+ * the sync on every history write.
+ */
+internal fun launcherSyncSignature(
+    history: List<WatchHistoryItem>,
+    items: List<PlaylistItem>,
+    favorites: Set<String>,
+    webHistory: List<TvWebEntry>,
+    options: TvLauncherSyncOptions
+): String {
+    val sb = StringBuilder(256)
+    sb.append(options.enabled).append('|')
+        .append(options.liveRowEnabled).append('|')
+        .append(options.favoritesRowEnabled).append('|')
+        // The catalogue list keeps its identity while only the history
+        // changes, so hashing it on every playback tick is unnecessary.
+        .append(items.size).append(':').append(System.identityHashCode(items)).append('|')
+        .append(favorites.size).append(':').append(favorites.hashCode()).append('|')
+    for (h in history) {
+        sb.append(h.itemId).append('@')
+            .append(h.positionMs / LAUNCHER_POSITION_BUCKET_MS).append('/')
+            .append(h.durationMs / LAUNCHER_POSITION_BUCKET_MS)
+            .append(':').append(h.type.name)
+            .append(':').append(h.title.hashCode())
+            .append(':').append(h.isEmbed)
+            .append(':').append(h.posterUrl?.hashCode() ?: 0)
+            .append(';')
+    }
+    sb.append('|')
+    for (w in webHistory) {
+        sb.append(w.playId).append(':').append(w.title.hashCode())
+            .append(':').append(w.isSeries)
+            .append(':').append(w.providerLabel.hashCode())
+            .append(':').append(w.posterUrl?.hashCode() ?: 0)
+            .append(';')
+    }
+    return sb.toString()
 }
 
 @Composable

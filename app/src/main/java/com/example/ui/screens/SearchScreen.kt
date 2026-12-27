@@ -38,6 +38,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -90,6 +91,9 @@ import com.example.data.nsrplay.watchKey
 import com.example.data.novatv.Novatv
 import com.example.data.novatv.NovatvCard
 import com.example.data.repository.IptvRepository
+import com.example.data.search.UnifiedSearch
+import com.example.data.search.UnifiedSource
+import com.example.data.search.UnifiedSourceKind
 import com.example.data.tmdbembed.TmdbEmbedSource
 import com.example.data.unlimplay.UnlimplayMedia
 import com.example.data.unlimplay.UnlimplayRepository
@@ -98,19 +102,14 @@ import com.example.data.vimeus.VimeusMedia
 import com.example.data.vimeus.VimeusRepository
 import com.example.data.vimeus.VimeusType
 import com.example.ui.components.IptvBadgeColor
-import com.example.ui.components.MovieMasterBadgeColor
-import com.example.ui.components.NovatvBadgeColor
 import com.example.ui.components.NsrBadgeColor
 import com.example.ui.components.SearchPosterCarousel
 import com.example.ui.components.SearchPosterItem
-import com.example.ui.components.UnlimplayBadgeColor
-import com.example.ui.components.VimeusBadgeColor
 import com.example.ui.components.contentTypeLabelColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.example.ui.components.TvOutlinedTextField
 
 @Composable
 fun SearchScreen(
@@ -167,6 +166,8 @@ fun SearchScreen(
     var selectedUnlimplay by remember { mutableStateOf<UnlimplayMedia?>(null) }
     var selectedEmbed by remember { mutableStateOf<Pair<TmdbEmbedSource, UnlimplayMedia>?>(null) }
     var selectedIptvSeries by remember { mutableStateOf<IptvSeries?>(null) }
+    // Key of the unified result whose full-screen poster/sources menu is open.
+    var selectedUnifiedKey by remember { mutableStateOf<String?>(null) }
 
     val novatvStore = remember { Novatv.config(context.applicationContext) }
     val novatvVersion by novatvStore.version.collectAsState()
@@ -328,6 +329,7 @@ fun SearchScreen(
         }
         val cleanQuery = searchText.trim()
         iptvSubmittedQuery = if (cleanQuery.length >= 2) cleanQuery else ""
+        selectedUnifiedKey = null
         submitNsrSearch()
         // Stagger the remaining providers so a low-end TV box is not
         // saturated by three searches plus page loading at the same time.
@@ -379,6 +381,103 @@ fun SearchScreen(
         }
     }
 
+    // ---------------------------------------------------------------------
+    // Result flags and per-provider filtering. Computed before the detail
+    // screens so the unified result menu stays live while sources arrive.
+    // ---------------------------------------------------------------------
+    val embedSourceIds = remember(enabledSources) {
+        listOf("facilitoplay", "moviemaster", "tukiplay").filter { it in enabledSources }
+    }
+    val catalogProviderOn = "unlimplay" in enabledSources || embedSourceIds.isNotEmpty()
+
+    val showNovatv = novatvOn && selectedFilter != "Canales" &&
+        novatvSubmittedQuery.isNotBlank() &&
+        novatvSubmittedQuery == query.trim()
+
+    val showNsr = "nsr" in enabledSources && selectedFilter != "Canales" &&
+        nsrSubmittedQuery.isNotBlank() &&
+        nsrSubmittedQuery == query.trim()
+
+    val showVimeus = "vimeus" in enabledSources && selectedFilter != "Canales" &&
+        vimeusSubmittedQuery.isNotBlank() &&
+        vimeusSubmittedQuery == query.trim()
+
+    // Unlimplay, FacilitoPlay, MovieMaster and TukiPlay share the same TMDB
+    // catalog search (unlimplayResults); the flag is true when any of them is
+    // enabled in Ajustes.
+    val showCatalog = catalogProviderOn && selectedFilter != "Canales" &&
+        unlimplaySubmittedQuery.isNotBlank() &&
+        unlimplaySubmittedQuery == query.trim()
+
+    val nsrVisibleResults = remember(nsrResults, selectedFilter) {
+        when (selectedFilter) {
+            "Películas" -> nsrResults.filter { it.type == NsrMediaType.MOVIE }
+            "Series" -> nsrResults.filter { it.type == NsrMediaType.SERIES }
+            else -> nsrResults
+        }
+    }
+
+    val vimeusVisibleResults = remember(vimeusResults, selectedFilter) {
+        when (selectedFilter) {
+            "Películas" -> vimeusResults.filter { it.type == VimeusType.MOVIE }
+            "Series" -> vimeusResults.filter { it.type != VimeusType.MOVIE }
+            else -> vimeusResults
+        }
+    }
+
+    val catalogVisibleResults = remember(unlimplayResults, selectedFilter) {
+        when (selectedFilter) {
+            "Películas" -> unlimplayResults.filter { it.type == UnlimplayType.MOVIE }
+            "Series" -> unlimplayResults.filter { it.type != UnlimplayType.MOVIE }
+            else -> unlimplayResults
+        }
+    }
+
+    val novatvVisibleResults = remember(novatvResults, selectedFilter) {
+        when (selectedFilter) {
+            "Películas" -> novatvResults.filter { !it.isSeriesLike }
+            "Series" -> novatvResults.filter { it.isSeriesLike }
+            else -> novatvResults
+        }
+    }
+
+    val iptvResults = remember(filteredItems) {
+        IptvSeriesGrouping.mergeSearchResults(filteredItems)
+    }
+
+    val noLocal = iptvResults.isEmpty()
+    val iptvReady = iptvSubmittedQuery.isNotBlank() && iptvSubmittedQuery == query.trim()
+
+    // One single result per movie/series across all non-IPTV sources, with the
+    // sources of each title in the order/favourites configured in Ajustes.
+    val unifiedItems = remember(
+        videoSources, enabledSources, showNsr, showVimeus, showCatalog, showNovatv,
+        nsrVisibleResults, vimeusVisibleResults, catalogVisibleResults, novatvVisibleResults,
+        watchedNsr, watchedVimeus, watchedUnlimplay
+    ) {
+        UnifiedSearch.build(
+            videoSources = videoSources,
+            enabledIds = enabledSources,
+            nsrEnabled = "nsr" in enabledSources,
+            nsrResults = if (showNsr) nsrVisibleResults else emptyList(),
+            vimeusResults = if (showVimeus) vimeusVisibleResults else emptyList(),
+            unlimplayResults = if (showCatalog) catalogVisibleResults else emptyList(),
+            magisResults = if (showNovatv) novatvVisibleResults else emptyList(),
+            watchedNsr = watchedNsr,
+            watchedVimeus = watchedVimeus,
+            watchedUnlimplay = watchedUnlimplay
+        )
+    }
+    val anyProviderOn = showNsr || showVimeus || showCatalog || showNovatv
+    val anyProviderLoading = (showNsr && nsrLoading) ||
+        (showVimeus && vimeusLoading) ||
+        (showCatalog && unlimplayLoading) ||
+        (showNovatv && novatvLoading)
+    val noProviders = !anyProviderOn || (unifiedItems.isEmpty() && !anyProviderLoading)
+
+    // ---------------------------------------------------------------------
+    // Detail screens (each one replaces the search UI while open)
+    // ---------------------------------------------------------------------
     selectedIptvSeries?.let { series ->
         IptvSeriesDetailScreen(
             series = series,
@@ -445,66 +544,33 @@ fun SearchScreen(
         return
     }
 
-    val showNovatv = novatvOn && selectedFilter != "Canales" &&
-        novatvSubmittedQuery.isNotBlank() &&
-        novatvSubmittedQuery == query.trim()
-
-    val showNsr = "nsr" in enabledSources && selectedFilter != "Canales" &&
-        nsrSubmittedQuery.isNotBlank() &&
-        nsrSubmittedQuery == query.trim()
-
-    val showVimeus = "vimeus" in enabledSources && selectedFilter != "Canales" &&
-        vimeusSubmittedQuery.isNotBlank() &&
-        vimeusSubmittedQuery == query.trim()
-
-    val showUnlimplay = "unlimplay" in enabledSources && selectedFilter != "Canales" &&
-        unlimplaySubmittedQuery.isNotBlank() &&
-        unlimplaySubmittedQuery == query.trim()
-
-    val nsrVisibleResults = remember(nsrResults, selectedFilter) {
-        when (selectedFilter) {
-            "Películas" -> nsrResults.filter { it.type == NsrMediaType.MOVIE }
-            "Series" -> nsrResults.filter { it.type == NsrMediaType.SERIES }
-            else -> nsrResults
-        }
+    // Unified result menu: full-screen poster + source tiles at the bottom.
+    // Each tile opens that source's own detail screen; coming back from it
+    // (selected* = null) shows this menu again.
+    val selectedUnified = selectedUnifiedKey?.let { key ->
+        unifiedItems.firstOrNull { it.key == key }
     }
-
-    val vimeusVisibleResults = remember(vimeusResults, selectedFilter) {
-        when (selectedFilter) {
-            "Películas" -> vimeusResults.filter { it.type == VimeusType.MOVIE }
-            "Series" -> vimeusResults.filter { it.type != VimeusType.MOVIE }
-            else -> vimeusResults
-        }
+    if (selectedUnified != null) {
+        UnifiedSearchDetailScreen(
+            item = selectedUnified,
+            primaryColor = primaryColor,
+            onSelectSource = { source: UnifiedSource ->
+                when (source.kind) {
+                    UnifiedSourceKind.NSRPLAY -> selectedNsr = source.nsr
+                    UnifiedSourceKind.VIMEUS -> selectedVimeus = source.vimeus
+                    UnifiedSourceKind.UNLIMPLAY -> selectedUnlimplay = source.unlimplay
+                    UnifiedSourceKind.EMBED -> {
+                        val media = source.unlimplay
+                        val embed = source.embed
+                        if (media != null && embed != null) selectedEmbed = embed to media
+                    }
+                    UnifiedSourceKind.MAGIS -> selectedNovatv = source.magis
+                }
+            },
+            onBack = { selectedUnifiedKey = null }
+        )
+        return
     }
-
-    val unlimplayVisibleResults = remember(unlimplayResults, selectedFilter) {
-        when (selectedFilter) {
-            "Películas" -> unlimplayResults.filter { it.type == UnlimplayType.MOVIE }
-            "Series" -> unlimplayResults.filter { it.type != UnlimplayType.MOVIE }
-            else -> unlimplayResults
-        }
-    }
-
-    val iptvResults = remember(filteredItems) {
-        IptvSeriesGrouping.mergeSearchResults(filteredItems)
-    }
-
-    val noLocal = iptvResults.isEmpty()
-    val iptvReady = iptvSubmittedQuery.isNotBlank() && iptvSubmittedQuery == query.trim()
-    val novatvVisibleResults = remember(novatvResults, selectedFilter) {
-        when (selectedFilter) {
-            "Películas" -> novatvResults.filter { !it.isSeriesLike }
-            "Series" -> novatvResults.filter { it.isSeriesLike }
-            else -> novatvResults
-        }
-    }
-    val noNovatv = !showNovatv ||
-        (novatvVisibleResults.isEmpty() && !novatvLoading && novatvError == null)
-    val noNsr = !showNsr || (nsrVisibleResults.isEmpty() && !nsrLoading && nsrError == null)
-    val noVimeus = !showVimeus ||
-        (vimeusVisibleResults.isEmpty() && !vimeusLoading && vimeusError == null)
-    val noUnlimplay = !showUnlimplay ||
-        (unlimplayVisibleResults.isEmpty() && !unlimplayLoading && unlimplayError == null)
 
     val savedPosterScale by repository.searchPosterScale.collectAsState()
     var posterScale by remember { mutableFloatStateOf(savedPosterScale) }
@@ -551,285 +617,34 @@ fun SearchScreen(
         }
     }
 
-    val vimeusPosterItems = remember(showVimeus, vimeusVisibleResults, watchedVimeus) {
-        if (!showVimeus) emptyList() else vimeusVisibleResults.map { media ->
-            val typeLabel = when (media.type) {
-                VimeusType.MOVIE -> "Película"
-                VimeusType.SERIES -> "Serie"
-                VimeusType.ANIME -> "Anime"
-            }
+    val unifiedPosterItems = remember(unifiedItems) {
+        unifiedItems.map { item ->
+            val first = item.sources.firstOrNull()
             SearchPosterItem(
-                key = "vimeus:${media.id}",
-                title = media.title,
-                posterUrl = media.posterUrl,
-                typeLabel = typeLabel,
-                typeColor = contentTypeLabelColor(typeLabel),
-                subtitle = listOfNotNull(
-                    media.year,
-                    media.totalSeasons.takeIf { it > 0 }?.let { "${it} temp." }
-                ).joinToString(" · ").ifBlank { null },
-                isWatched = watchedVimeus.contains(media.watchKey()),
-                sourceLabel = "VIMEUS",
-                sourceColor = VimeusBadgeColor
+                key = item.key,
+                title = item.title,
+                posterUrl = item.posterUrl,
+                typeLabel = item.typeLabel,
+                typeColor = contentTypeLabelColor(item.typeLabel),
+                subtitle = item.subtitle,
+                isWatched = item.isWatched,
+                sourceLabel = if (item.sources.size > 1) {
+                    "${item.sources.size} FUENTES"
+                } else {
+                    first?.label
+                },
+                sourceColor = first?.let { unifiedSourceColor(it) } ?: primaryColor
             )
         }
     }
 
-    val unlimplayPosterItems = remember(showUnlimplay, unlimplayVisibleResults, watchedUnlimplay) {
-        if (!showUnlimplay) emptyList() else unlimplayVisibleResults.map { media ->
-            val typeLabel = when (media.type) {
-                UnlimplayType.MOVIE -> "Película"
-                UnlimplayType.SERIES -> "Serie"
-                UnlimplayType.ANIME -> "Anime"
-            }
-            SearchPosterItem(
-                key = "unlimplay:${media.id}",
-                title = media.title,
-                posterUrl = media.posterUrl,
-                typeLabel = typeLabel,
-                typeColor = contentTypeLabelColor(typeLabel),
-                subtitle = listOfNotNull(
-                    media.year,
-                    media.rating?.let { "★. %.1f".format(it) }
-                ).joinToString(" · ").ifBlank { null },
-                isWatched = watchedUnlimplay.contains(media.watchKey()),
-                sourceLabel = "UNLIMPLAY",
-                sourceColor = UnlimplayBadgeColor
-            )
+    val providerErrors = buildList {
+        if (showNsr) nsrError?.let { add(ProviderErrorUi("nsr", "NSRPlay", it) { submitNsrSearch() }) }
+        if (showVimeus) vimeusError?.let { add(ProviderErrorUi("vimeus", "Vimeus", it) { submitVimeusSearch() }) }
+        if (showCatalog) unlimplayError?.let {
+            add(ProviderErrorUi("unlimplay", "Unlimplay y fuentes TMDB", it) { submitUnlimplaySearch() })
         }
-    }
-
-    val showFacilitoplay = showUnlimplay && "facilitoplay" in enabledSources
-    val showMovieMaster = showUnlimplay && "moviemaster" in enabledSources
-    val showTukiplay = showUnlimplay && "tukiplay" in enabledSources
-    val facilitoplayBadgeColor = Color(0xFF00C2A8)
-    val facilitoplayPosterItems = remember(showFacilitoplay, unlimplayVisibleResults) {
-        if (!showFacilitoplay) emptyList() else unlimplayVisibleResults.map { media ->
-            val typeLabel = when (media.type) {
-                UnlimplayType.MOVIE -> "Película"
-                UnlimplayType.SERIES -> "Serie"
-                UnlimplayType.ANIME -> "Anime"
-            }
-            SearchPosterItem(
-                key = "facilitoplay:${media.id}",
-                title = media.title,
-                posterUrl = media.posterUrl,
-                typeLabel = typeLabel,
-                typeColor = contentTypeLabelColor(typeLabel),
-                subtitle = listOfNotNull(
-                    media.year,
-                    media.rating?.let { "★. %.1f".format(it) }
-                ).joinToString(" · ").ifBlank { null },
-                isWatched = false,
-                sourceLabel = "FACILITOPLAY",
-                sourceColor = facilitoplayBadgeColor
-            )
-        }
-    }
-
-    val movieMasterBadgeColor = MovieMasterBadgeColor
-    val movieMasterPosterItems = remember(showMovieMaster, unlimplayVisibleResults) {
-        if (!showMovieMaster) emptyList() else unlimplayVisibleResults.map { media ->
-            val typeLabel = when (media.type) {
-                UnlimplayType.MOVIE -> "Película"
-                UnlimplayType.SERIES -> "Serie"
-                UnlimplayType.ANIME -> "Anime"
-            }
-            SearchPosterItem(
-                key = "moviemaster:${media.id}",
-                title = media.title,
-                posterUrl = media.posterUrl,
-                typeLabel = typeLabel,
-                typeColor = contentTypeLabelColor(typeLabel),
-                subtitle = listOfNotNull(
-                    media.year,
-                    media.rating?.let { "★ %.1f".format(it) }
-                ).joinToString(" · ").ifBlank { null },
-                isWatched = false,
-                sourceLabel = "MOVIEMASTER",
-                sourceColor = movieMasterBadgeColor
-            )
-        }
-    }
-
-    val tukiplayBadgeColor = Color(0xFFFFB300)
-    val tukiplayPosterItems = remember(showTukiplay, unlimplayVisibleResults) {
-        if (!showTukiplay) emptyList() else unlimplayVisibleResults.map { media ->
-            val typeLabel = when (media.type) {
-                UnlimplayType.MOVIE -> "Película"
-                UnlimplayType.SERIES -> "Serie"
-                UnlimplayType.ANIME -> "Anime"
-            }
-            SearchPosterItem(
-                key = "tukiplay:${media.id}",
-                title = media.title,
-                posterUrl = media.posterUrl,
-                typeLabel = typeLabel,
-                typeColor = contentTypeLabelColor(typeLabel),
-                subtitle = listOfNotNull(
-                    media.year,
-                    media.rating?.let { "★ %.1f".format(it) }
-                ).joinToString(" · ").ifBlank { null },
-                isWatched = false,
-                sourceLabel = "TUKIPLAY",
-                sourceColor = tukiplayBadgeColor
-            )
-        }
-    }
-
-    val nsrPosterItems = remember(showNsr, nsrVisibleResults, watchedNsr) {
-        if (!showNsr) emptyList() else nsrVisibleResults.map { media ->
-            val typeLabel = if (media.type == NsrMediaType.SERIES) "Serie" else "Película"
-            SearchPosterItem(
-                key = "nsr:${media.slug}",
-                title = media.title,
-                posterUrl = media.posterOrNull,
-                typeLabel = typeLabel,
-                typeColor = contentTypeLabelColor(typeLabel),
-                subtitle = listOfNotNull(
-                    media.year,
-                    media.rating?.let { "★. $it" }
-                ).joinToString(" · ").ifBlank { null },
-                isWatched = watchedNsr.contains(media.watchKey()),
-                sourceLabel = "NSRPLAY",
-                sourceColor = NsrBadgeColor
-            )
-        }
-    }
-
-    val novatvPosterItems = remember(showNovatv, novatvVisibleResults) {
-        if (!showNovatv) emptyList() else novatvVisibleResults.map { card ->
-            val typeLabel = when (card.kind) {
-                "series" -> "Serie"
-                "anime" -> "Anime"
-                "kids" -> "Infantil"
-                "live" -> "Canal"
-                else -> "Película"
-            }
-            SearchPosterItem(
-                key = "novatv:${card.id}",
-                title = card.title,
-                posterUrl = card.poster.takeIf { it.isNotBlank() },
-                typeLabel = typeLabel,
-                typeColor = contentTypeLabelColor(typeLabel),
-                subtitle = listOfNotNull(
-                    card.year.takeIf { it.isNotBlank() },
-                    card.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
-                ).joinToString(" · ").ifBlank { null },
-                isWatched = false,
-                sourceLabel = "MAGIS",
-                sourceColor = NovatvBadgeColor
-            )
-        }
-    }
-
-    val providerSections = buildList {
-        if (showNovatv) add(
-            ProviderSectionUi(
-                id = "novatv",
-                label = "Magis",
-                badgeColor = NovatvBadgeColor,
-                items = novatvPosterItems,
-                resultCount = novatvVisibleResults.size,
-                isLoading = novatvLoading,
-                error = novatvError,
-                emptyMessage = "Magis no devolvió títulos para \"$novatvSubmittedQuery\".",
-                onRetry = { submitNovatvSearch() },
-                onOpen = { index -> selectedNovatv = novatvVisibleResults[index] }
-            )
-        )
-        if (showNsr) add(
-            ProviderSectionUi(
-                id = "nsr",
-                label = "NSRPlay",
-                badgeColor = Color(0xFF00D5FF),
-                items = nsrPosterItems,
-                resultCount = nsrVisibleResults.size,
-                isLoading = nsrLoading,
-                error = nsrError,
-                emptyMessage = "NSRPlay no devolvió títulos para \"$nsrSubmittedQuery\".",
-                onRetry = { submitNsrSearch() },
-                onOpen = { index -> selectedNsr = nsrVisibleResults[index] }
-            )
-        )
-        if (showVimeus) add(
-            ProviderSectionUi(
-                id = "vimeus",
-                label = "Vimeus",
-                badgeColor = VimeusBadgeColor,
-                items = vimeusPosterItems,
-                resultCount = vimeusVisibleResults.size,
-                isLoading = vimeusLoading,
-                error = vimeusError,
-                emptyMessage = "Vimeus no devolvió títulos para \"$vimeusSubmittedQuery\".",
-                onRetry = { submitVimeusSearch() },
-                onOpen = { index -> selectedVimeus = vimeusVisibleResults[index] }
-            )
-        )
-        if (showUnlimplay) add(
-            ProviderSectionUi(
-                id = "unlimplay",
-                label = "Unlimplay",
-                badgeColor = UnlimplayBadgeColor,
-                items = unlimplayPosterItems,
-                resultCount = unlimplayVisibleResults.size,
-                isLoading = unlimplayLoading,
-                error = unlimplayError,
-                emptyMessage = "Unlimplay no devolvió títulos para \"$unlimplaySubmittedQuery\".",
-                onRetry = { submitUnlimplaySearch() },
-                onOpen = { index -> selectedUnlimplay = unlimplayVisibleResults[index] }
-            )
-        )
-        if (showFacilitoplay) add(
-            ProviderSectionUi(
-                id = "facilitoplay",
-                label = "FacilitoPlay",
-                badgeColor = facilitoplayBadgeColor,
-                items = facilitoplayPosterItems,
-                resultCount = unlimplayVisibleResults.size,
-                isLoading = unlimplayLoading,
-                error = unlimplayError,
-                emptyMessage = "FacilitoPlay no devolvió títulos para \"$unlimplaySubmittedQuery\".",
-                onRetry = { submitUnlimplaySearch() },
-                onOpen = { index ->
-                    selectedEmbed = TmdbEmbedSource.FACILITOPLAY to unlimplayVisibleResults[index]
-                }
-            )
-        )
-        if (showMovieMaster) add(
-            ProviderSectionUi(
-                id = "moviemaster",
-                label = "MovieMaster",
-                badgeColor = movieMasterBadgeColor,
-                items = movieMasterPosterItems,
-                resultCount = unlimplayVisibleResults.size,
-                isLoading = unlimplayLoading,
-                error = unlimplayError,
-                emptyMessage = "MovieMaster no devolvió títulos para \"$unlimplaySubmittedQuery\".",
-                onRetry = { submitUnlimplaySearch() },
-                onOpen = { index ->
-                    selectedEmbed = TmdbEmbedSource.MOVIEMASTER to unlimplayVisibleResults[index]
-                }
-            )
-        )
-        if (showTukiplay) add(
-            ProviderSectionUi(
-                id = "tukiplay",
-                label = "TukiPlay",
-                badgeColor = tukiplayBadgeColor,
-                items = tukiplayPosterItems,
-                resultCount = unlimplayVisibleResults.size,
-                isLoading = unlimplayLoading,
-                error = unlimplayError,
-                emptyMessage = "TukiPlay no devolvió títulos para \"$unlimplaySubmittedQuery\".",
-                onRetry = { submitUnlimplaySearch() },
-                onOpen = { index ->
-                    selectedEmbed = TmdbEmbedSource.TUKIPLAY to unlimplayVisibleResults[index]
-                }
-            )
-        )
-    }.sortedBy { section ->
-        videoSources.indexOfFirst { it.id == section.id }.let { if (it < 0) 99 else it }
+        if (showNovatv) novatvError?.let { add(ProviderErrorUi("novatv", "Magis", it) { submitNovatvSearch() }) }
     }
 
     Column(
@@ -839,7 +654,10 @@ fun SearchScreen(
             .padding(horizontal = 20.dp, vertical = 14.dp)
     ) {
         if (isSearchBarVisible) {
-            TvOutlinedTextField(
+            // Classic OutlinedTextField on purpose: the content search box is
+            // excluded from the deferred-keyboard wrapper so the physical remote
+            // can always select it with the D-pad.
+            OutlinedTextField(
             value = query,
             onValueChange = { newValue ->
                 query = newValue
@@ -862,7 +680,7 @@ fun SearchScreen(
             },
             placeholder = {
                 Text(
-                    "Buscar en IPTV, Vimeus, Unlimplay y MovieMaster...",
+                    "Buscar películas, series y canales...",
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -896,7 +714,7 @@ fun SearchScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Search,
-                            contentDescription = "Buscar en NSRPlay y Vimeus",
+                            contentDescription = "Buscar",
                             tint = primaryColor,
                             modifier = Modifier.size(20.dp)
                         )
@@ -921,6 +739,7 @@ fun SearchScreen(
             modifier = Modifier
                 .widthIn(max = 900.dp)
                 .fillMaxWidth()
+                .focusRequester(searchFieldFocusRequester)
                 .onPreviewKeyEvent { event ->
                     if (event.type == KeyEventType.KeyDown && event.key == Key.DirectionDown) {
                         focusManager.clearFocus(force = true)
@@ -930,10 +749,7 @@ fun SearchScreen(
                         false
                     }
                 }
-                .testTag("iptv_search_input"),
-            // Focuses the field (without opening the keyboard) when the
-            // search bar is reopened from the results header.
-            focusRequester = searchFieldFocusRequester
+                .testTag("iptv_search_input")
         )
         }
 
@@ -1111,7 +927,7 @@ fun SearchScreen(
                 text = if (query.trim().length < 2) {
                     "Escribe al menos 2 letras y pulsa OK para buscar"
                 } else {
-                    "Pulsa OK o la lupa para buscar en IPTV, NSRPlay, Vimeus y Unlimplay"
+                    "Pulsa OK o la lupa para buscar en tus listas IPTV y en tus fuentes de video"
                 },
                 color = Color(0xFF7F8F9F),
                 fontSize = 10.sp,
@@ -1159,7 +975,7 @@ fun SearchScreen(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     Text(
-                        text = "Escribe y pulsa OK o la lupa para buscar en tus listas IPTV, NSRPlay, Vimeus, Unlimplay y MovieMaster.",
+                        text = "Escribe y pulsa OK o la lupa para buscar en tus listas IPTV y en todas tus fuentes de video: los títulos repetidos se unen en una sola ficha con sus fuentes disponibles.",
                         color = Color(0xFF8F9DAA),
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center
@@ -1200,7 +1016,7 @@ fun SearchScreen(
                     )
                 }
             }
-        } else if (noLocal && noNsr && noVimeus && noUnlimplay && noNovatv) {
+        } else if (noLocal && noProviders) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1219,8 +1035,8 @@ fun SearchScreen(
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = if (showNsr || showVimeus || showUnlimplay) {
-                            "No se encontraron coincidencias para \"$query\" en tus listas, NSRPlay, Vimeus, Unlimplay ni MovieMaster."
+                        text = if (anyProviderOn) {
+                            "No se encontraron coincidencias para \"$query\" en tus listas ni en las fuentes de video."
                         } else {
                             "No se encontraron coincidencias para \"$query\" en tus listas IPTV."
                         },
@@ -1240,10 +1056,10 @@ fun SearchScreen(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = if (showNsr || showVimeus || showUnlimplay) {
+                                text = if (anyProviderOn) {
                                     "Reintentar búsqueda en proveedores"
                                 } else {
-                                    "Buscar también en NSRPlay y Vimeus"
+                                    "Buscar también en las fuentes de video"
                                 },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
@@ -1292,35 +1108,38 @@ fun SearchScreen(
                             accentColor = NsrBadgeColor,
                             posterScale = posterScale,
                             onOpen = { index ->
-                            when (val result = iptvResults[index]) {
-                                is IptvSearchResult.Single -> {
-                                    keyboard?.hide()
-                                    onPlayItem(result.item)
-                                }
-                                is IptvSearchResult.SeriesGroup -> {
-                                    keyboard?.hide()
-                                    selectedIptvSeries = result.series
+                                when (val result = iptvResults[index]) {
+                                    is IptvSearchResult.Single -> {
+                                        keyboard?.hide()
+                                        onPlayItem(result.item)
+                                    }
+                                    is IptvSearchResult.SeriesGroup -> {
+                                        keyboard?.hide()
+                                        selectedIptvSeries = result.series
+                                    }
                                 }
                             }
-                        }
                         )
                     }
                 }
 
-                providerSections.forEach { section ->
-                    item(key = "${section.id}_header") {
+                // All non-IPTV sources are merged into one single result per
+                // title. Opening it shows the full-screen poster menu with the
+                // available sources as cover tiles at the bottom.
+                if (unifiedPosterItems.isNotEmpty()) {
+                    item(key = "unified_header") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.padding(top = 10.dp)
+                            modifier = Modifier.padding(top = 10.dp, bottom = 2.dp)
                         ) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(section.badgeColor)
+                                    .background(primaryColor)
                                     .padding(horizontal = 5.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = section.label.uppercase(),
+                                    text = "FUENTES",
                                     color = Color.Black,
                                     fontSize = 8.sp,
                                     fontWeight = FontWeight.Black
@@ -1328,80 +1147,66 @@ fun SearchScreen(
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = if (section.resultCount > 0) {
-                                    "${section.label} · ${section.resultCount} resultados"
+                                text = if (unifiedItems.size == 1) {
+                                    "Películas y series · 1 resultado"
                                 } else {
-                                    section.label
+                                    "Películas y series · ${unifiedItems.size} resultados"
                                 },
                                 color = Color.White,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold
                             )
-                            Spacer(modifier = Modifier.weight(1f))
-                            TextButton(onClick = section.onRetry) {
-                                Text("Actualizar", color = primaryColor, fontSize = 10.sp)
-                            }
                         }
                     }
-
-                    if (section.isLoading) {
-                        item(key = "${section.id}_loading") {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.padding(vertical = 10.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    color = primaryColor,
-                                    strokeWidth = 2.dp,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    "Buscando en ${section.label}...",
-                                    color = Color(0xFF8F9DAA),
-                                    fontSize = 11.sp
-                                )
+                    item(key = "unified_carousel") {
+                        SearchPosterCarousel(
+                            items = unifiedPosterItems,
+                            accentColor = primaryColor,
+                            posterScale = posterScale,
+                            onOpen = { index ->
+                                keyboard?.hide()
+                                selectedUnifiedKey = unifiedItems[index].key
                             }
-                        }
+                        )
                     }
+                }
 
-                    section.error?.let { message ->
-                        item(key = "${section.id}_error") {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    text = message,
-                                    color = Color(0xFFFF8A96),
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(onClick = section.onRetry) {
-                                    Text("Reintentar", color = primaryColor, fontSize = 10.sp)
-                                }
-                            }
-                        }
-                    }
-
-                    if (!section.isLoading && section.error == null && section.resultCount == 0) {
-                        item(key = "${section.id}_empty") {
+                if (anyProviderLoading) {
+                    item(key = "providers_loading") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(vertical = 10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = primaryColor,
+                                strokeWidth = 2.dp,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = section.emptyMessage,
-                                color = Color(0xFF7F8F9F),
-                                fontSize = 10.sp
+                                "Buscando en las fuentes de video...",
+                                color = Color(0xFF8F9DAA),
+                                fontSize = 11.sp
                             )
                         }
                     }
+                }
 
-                    if (section.items.isNotEmpty()) {
-                        item(key = "${section.id}_carousel") {
-                            SearchPosterCarousel(
-                                items = section.items,
-                                accentColor = section.badgeColor,
-                                posterScale = posterScale,
-                                onOpen = { index ->
-                                    keyboard?.hide()
-                                    section.onOpen(index)
-                                }
+                providerErrors.forEach { error ->
+                    item(key = "provider_error_${error.id}") {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(top = 6.dp)
+                        ) {
+                            Text(
+                                text = error.message,
+                                color = Color(0xFFFF8A96),
+                                fontSize = 11.sp,
+                                modifier = Modifier.weight(1f)
                             )
+                            TextButton(onClick = error.onRetry) {
+                                Text("Reintentar", color = primaryColor, fontSize = 10.sp)
+                            }
                         }
                     }
                 }
@@ -1442,15 +1247,12 @@ private fun PosterScaleSlider(
     )
 }
 
-private data class ProviderSectionUi(
+private data class ProviderErrorUi(
     val id: String,
     val label: String,
-    val badgeColor: Color,
-    val items: List<SearchPosterItem>,
-    val resultCount: Int,
-    val isLoading: Boolean,
-    val error: String?,
-    val emptyMessage: String,
-    val onRetry: () -> Unit,
-    val onOpen: (Int) -> Unit
-)
+    val error: String,
+    val onRetry: () -> Unit
+) {
+    val message: String
+        get() = "$label: $error"
+}

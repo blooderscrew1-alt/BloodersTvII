@@ -31,6 +31,8 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.HighQuality
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
@@ -61,6 +63,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.model.BufferMode
@@ -947,23 +950,50 @@ private fun SettingsSectionTabs(
     }
 }
 
+/**
+ * Ajustes en tarjeta contraíble: contraída por defecto para ahorrar espacio en
+ * pantalla. La cabecera es enfocable con el mando (OK/Enter o clic la
+ * despliega/contrae) y solo se compone el contenido cuando está desplegada.
+ */
 @Composable
 fun SettingsCard(
     title: String,
     subtitle: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     primaryColor: Color,
+    collapsible: Boolean = true,
     content: @Composable () -> Unit
 ) {
+    var expanded by rememberSaveable(title) { mutableStateOf(!collapsible) }
+    val headerInteraction = remember { MutableInteractionSource() }
+    val headerFocused by headerInteraction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(12.dp)
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(shape)
             .background(Color(0xFF0F1722))
-            .border(1.dp, Color(0xFF1B2836), RoundedCornerShape(12.dp))
-            .padding(16.dp)
+            .border(
+                width = if (headerFocused) 2.dp else 1.dp,
+                color = if (headerFocused) primaryColor else Color(0xFF1B2836),
+                shape = shape
+            )
     ) {
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (collapsible) {
+                        Modifier.clickable(
+                            interactionSource = headerInteraction,
+                            indication = null
+                        ) { expanded = !expanded }
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(16.dp)
+                .testTag("settings_card_$title"),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -977,15 +1007,34 @@ fun SettingsCard(
                 Icon(imageVector = icon, contentDescription = null, tint = primaryColor, modifier = Modifier.size(20.dp))
             }
 
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(text = title, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
-                Text(text = subtitle, color = Color(0xFF8F9DAA), fontSize = 11.sp)
+                Text(
+                    text = subtitle,
+                    color = Color(0xFF8F9DAA),
+                    fontSize = 11.sp,
+                    maxLines = if (expanded) Int.MAX_VALUE else 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (collapsible) {
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "Contraer $title" else "Desplegar $title",
+                    tint = primaryColor,
+                    modifier = Modifier.size(22.dp)
+                )
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
-
-        content()
+        if (expanded) {
+            Column(
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
+            ) {
+                content()
+            }
+        }
     }
 }
 

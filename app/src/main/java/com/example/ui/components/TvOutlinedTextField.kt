@@ -73,11 +73,7 @@ fun TvOutlinedTextField(
     minLines: Int = 1,
     interactionSource: MutableInteractionSource? = null,
     shape: Shape = OutlinedTextFieldDefaults.shape,
-    colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
-    // Optional requester owned by the screen (e.g. to focus the field when a
-    // search bar is reopened). It targets the shield, i.e. focus without
-    // opening the keyboard.
-    focusRequester: FocusRequester? = null
+    colors: TextFieldColors = OutlinedTextFieldDefaults.colors()
 ) {
     val fieldFocusRequester = remember { FocusRequester() }
     val shieldInteraction = remember { MutableInteractionSource() }
@@ -142,10 +138,6 @@ fun TvOutlinedTextField(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .then(
-                        if (focusRequester != null) Modifier.focusRequester(focusRequester)
-                        else Modifier
-                    )
                     .onFocusChanged { shieldFocused = it.isFocused }
                     .then(
                         if (enabled) {

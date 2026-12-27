@@ -98,8 +98,12 @@ object TvLauncherSync {
         forceChannelRequest: Boolean = false
     ): TvLauncherSyncResult = try {
         val app = context.applicationContext
-        if (forceChannelRequest) browsableRequests.clear()
+        if (forceChannelRequest) {
+            browsableRequests.clear()
+            syncedDigests.clear()
+        }
         if (!options.enabled) {
+            syncedDigests.clear()
             clear(app)
             TvLauncherSyncResult(supported = isSupported(app), message = "Sincronización desactivada")
         } else if (!isSupported(app)) {
@@ -161,52 +165,80 @@ object TvLauncherSync {
             }
 
             val resolver = app.contentResolver
-            val watchNextCount = reconcilePrograms(
-                context = app,
-                uri = TvContractCompat.WatchNextPrograms.CONTENT_URI,
-                internalIdColumn = TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID,
-                browsableColumn = TvContractCompat.WatchNextPrograms.COLUMN_BROWSABLE,
-                rowUri = { TvContractCompat.buildWatchNextProgramUri(it) },
-                desired = watchNext,
-                acceptedPrefixes = listOf(WATCH_PREFIX, LEGACY_WATCH_PREFIX, NEXT_PREFIX)
-            ) { true }
-            val recommendationCount = reconcilePrograms(
-                context = app,
-                uri = TvContractCompat.PreviewPrograms.CONTENT_URI,
-                internalIdColumn = TvContractCompat.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID,
-                browsableColumn = TvContractCompat.PreviewPrograms.COLUMN_BROWSABLE,
-                rowUri = { TvContractCompat.buildPreviewProgramUri(it) },
-                desired = recommendations,
-                acceptedPrefixes = listOf(RECOMMENDATION_PREFIX)
-            ) { cursor ->
-                val channelIdx = cursor.getColumnIndex(TvContractCompat.PreviewPrograms.COLUMN_CHANNEL_ID)
-                channelIdx < 0 || cursor.getLong(channelIdx) == recommendationsId
+            // Each table is reconciled only when its desired rows differ from
+            // the last successful sync in this process. Toggling one setting
+            // or a history update used to rewrite every recommendation, live
+            // channel and favourite row even when their values were identical.
+            val watchNextCount = reconcileIfChanged(
+                cacheKey = "watch_next",
+                scopeKey = null,
+                desired = watchNext
+            ) {
+                reconcilePrograms(
+                    context = app,
+                    uri = TvContractCompat.WatchNextPrograms.CONTENT_URI,
+                    internalIdColumn = TvContractCompat.WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID,
+                    browsableColumn = TvContractCompat.WatchNextPrograms.COLUMN_BROWSABLE,
+                    rowUri = { TvContractCompat.buildWatchNextProgramUri(it) },
+                    desired = watchNext,
+                    acceptedPrefixes = listOf(WATCH_PREFIX, LEGACY_WATCH_PREFIX, NEXT_PREFIX)
+                ) { true }
             }
-            val liveCount = reconcilePrograms(
-                context = app,
-                uri = TvContractCompat.PreviewPrograms.CONTENT_URI,
-                internalIdColumn = TvContractCompat.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID,
-                browsableColumn = TvContractCompat.PreviewPrograms.COLUMN_BROWSABLE,
-                rowUri = { TvContractCompat.buildPreviewProgramUri(it) },
-                desired = live,
-                acceptedPrefixes = listOf(LIVE_PREFIX)
-            ) { cursor ->
-                val channelIdx = cursor.getColumnIndex(TvContractCompat.PreviewPrograms.COLUMN_CHANNEL_ID)
-                channelIdx >= 0 && liveId != null && cursor.getLong(channelIdx) == liveId
+            val recommendationCount = reconcileIfChanged(
+                cacheKey = "recommendations",
+                scopeKey = recommendationsId,
+                desired = recommendations
+            ) {
+                reconcilePrograms(
+                    context = app,
+                    uri = TvContractCompat.PreviewPrograms.CONTENT_URI,
+                    internalIdColumn = TvContractCompat.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID,
+                    browsableColumn = TvContractCompat.PreviewPrograms.COLUMN_BROWSABLE,
+                    rowUri = { TvContractCompat.buildPreviewProgramUri(it) },
+                    desired = recommendations,
+                    acceptedPrefixes = listOf(RECOMMENDATION_PREFIX)
+                ) { cursor ->
+                    val channelIdx = cursor.getColumnIndex(TvContractCompat.PreviewPrograms.COLUMN_CHANNEL_ID)
+                    channelIdx < 0 || cursor.getLong(channelIdx) == recommendationsId
+                }
+            }
+            val liveCount = reconcileIfChanged(
+                cacheKey = "live",
+                scopeKey = liveId,
+                desired = live
+            ) {
+                reconcilePrograms(
+                    context = app,
+                    uri = TvContractCompat.PreviewPrograms.CONTENT_URI,
+                    internalIdColumn = TvContractCompat.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID,
+                    browsableColumn = TvContractCompat.PreviewPrograms.COLUMN_BROWSABLE,
+                    rowUri = { TvContractCompat.buildPreviewProgramUri(it) },
+                    desired = live,
+                    acceptedPrefixes = listOf(LIVE_PREFIX)
+                ) { cursor ->
+                    val channelIdx = cursor.getColumnIndex(TvContractCompat.PreviewPrograms.COLUMN_CHANNEL_ID)
+                    channelIdx >= 0 && liveId != null && cursor.getLong(channelIdx) == liveId
+                }
             }
             // If the live row was turned off, remove the rows we published before.
             if (liveId == null) pruneLiveRows(resolver)
-            val favoritesCount = reconcilePrograms(
-                context = app,
-                uri = TvContractCompat.PreviewPrograms.CONTENT_URI,
-                internalIdColumn = TvContractCompat.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID,
-                browsableColumn = TvContractCompat.PreviewPrograms.COLUMN_BROWSABLE,
-                rowUri = { TvContractCompat.buildPreviewProgramUri(it) },
-                desired = favoritePrograms,
-                acceptedPrefixes = listOf(FAVORITE_PREFIX)
-            ) { cursor ->
-                val channelIdx = cursor.getColumnIndex(TvContractCompat.PreviewPrograms.COLUMN_CHANNEL_ID)
-                channelIdx >= 0 && favoritesId != null && cursor.getLong(channelIdx) == favoritesId
+            val favoritesCount = reconcileIfChanged(
+                cacheKey = "favorites",
+                scopeKey = favoritesId,
+                desired = favoritePrograms
+            ) {
+                reconcilePrograms(
+                    context = app,
+                    uri = TvContractCompat.PreviewPrograms.CONTENT_URI,
+                    internalIdColumn = TvContractCompat.PreviewPrograms.COLUMN_INTERNAL_PROVIDER_ID,
+                    browsableColumn = TvContractCompat.PreviewPrograms.COLUMN_BROWSABLE,
+                    rowUri = { TvContractCompat.buildPreviewProgramUri(it) },
+                    desired = favoritePrograms,
+                    acceptedPrefixes = listOf(FAVORITE_PREFIX)
+                ) { cursor ->
+                    val channelIdx = cursor.getColumnIndex(TvContractCompat.PreviewPrograms.COLUMN_CHANNEL_ID)
+                    channelIdx >= 0 && favoritesId != null && cursor.getLong(channelIdx) == favoritesId
+                }
             }
             if (favoritesId == null) pruneRows(resolver, listOf(FAVORITE_PREFIX))
             Log.i(
@@ -230,9 +262,55 @@ object TvLauncherSync {
         TvLauncherSyncResult(supported = isSupported(context), message = "No se pudo sincronizar")
     }
 
+    /**
+     * Digest of the desired rows of each table as of the last successful sync
+     * in this process, so an unchanged table is not reconciled again. Purely
+     * in-memory: a new process always reconciles against the provider once.
+     */
+    private val syncedDigests = Collections.synchronizedMap(HashMap<String, String>())
+
+    /**
+     * Runs [reconcile] only when [desired] differs from the last synced rows
+     * for [cacheKey] (scoped by [scopeKey], e.g. the channel id the rows belong
+     * to). Returns the number of rows written, or 0 when the table was skipped.
+     */
+    private fun reconcileIfChanged(
+        cacheKey: String,
+        scopeKey: Any?,
+        desired: Map<String, ContentValues>,
+        reconcile: () -> Int
+    ): Int {
+        val digest = digestRows(scopeKey, desired)
+        synchronized(syncedDigests) {
+            if (syncedDigests[cacheKey] == digest) return 0
+        }
+        val written = reconcile()
+        // A negative count means the provider query failed: keep the cache
+        // empty so the next sync retries instead of assuming rows are fresh.
+        if (written >= 0) {
+            synchronized(syncedDigests) { syncedDigests[cacheKey] = digest }
+        }
+        return written.coerceAtLeast(0)
+    }
+
+    private fun digestRows(scopeKey: Any?, desired: Map<String, ContentValues>): String {
+        val sb = StringBuilder(64 + desired.size * 48)
+        sb.append(scopeKey).append('|').append(desired.size).append('|')
+        for (id in desired.keys.sorted()) {
+            sb.append(id).append('=')
+            val values = desired.getValue(id)
+            for (key in values.keySet().sorted()) {
+                sb.append(key).append(':').append(values.get(key)).append(';')
+            }
+            sb.append('\n')
+        }
+        return sb.toString()
+    }
+
     /** Removes every program we published, without touching other apps' rows. */
     fun clear(context: Context) {
         val app = context.applicationContext
+        syncedDigests.clear()
         clearTable(
             resolver = app.contentResolver,
             uri = TvContractCompat.WatchNextPrograms.CONTENT_URI,

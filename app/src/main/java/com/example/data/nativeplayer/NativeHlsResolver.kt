@@ -11,6 +11,7 @@ import kotlinx.coroutines.withContext
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -50,7 +51,10 @@ object NativeHlsResolver {
     )
     private val HTTP_URL = Regex("""https?://[^\s"'<>\\]+""", RegexOption.IGNORE_CASE)
     private val PELIX_CONFIG = Regex(
-        """(?s)(?:window\.)?PELIX_CONFIG\s*=\s*(\{.*?\})\s*;"""
+        """(?s)(?:window\.)?PELIX_CONFIG\s*=\s*(\{.*?\})\s*(?:;|</script>)"""
+    )
+    private val TUKI_DATA_CONFIG = Regex(
+        """(?s)data-config="([^"]+)\""""
     )
 
     fun supports(url: String): Boolean {
@@ -75,11 +79,16 @@ object NativeHlsResolver {
             val html = get(pageUrl, pageUrl) ?: return@withContext emptyList()
             val host = hostOf(pageUrl)
             val isTuki = host.endsWith("tukiplay.com")
+            if (isTuki) {
+                // TukiPlay resolves to its own candidates because each link
+                // needs its own session cookie / origin headers (see
+                // resolveTukiLinks). Probing those URLs without the cookie
+                // yields links ExoPlayer cannot open.
+                return@withContext tukiCandidates(html, pageUrl, limits, referer)
+            }
             val streams = when {
                 host.endsWith("vimeus.com") || host.endsWith("vimeus.net") ->
                     resolveVimeusFromHtml(html, pageUrl, limits)?.let { listOf(it) }.orEmpty()
-                isTuki ->
-                    resolveTukiCandidatesFromHtml(html, pageUrl, limits)
                 else -> resolveFromHtml(html, pageUrl, pageUrl, limits)?.let { listOf(it) }.orEmpty()
             }
             val cleaned = streams
@@ -89,27 +98,13 @@ object NativeHlsResolver {
             // Read every master playlist concurrently so several links do not
             // add up their round trips before the player can start.
             val payloadIs4k = FourKGate.textAdvertises4k(html)
-            val ladders = if (isTuki) {
-                emptyMap()
-            } else {
-                coroutineScope {
-                    cleaned.map { raw -> async { raw to analyzeLadder(raw, pageUrl) } }
-                        .awaitAll()
-                        .toMap()
-                }
+            val ladders = coroutineScope {
+                cleaned.map { raw -> async { raw to analyzeLadder(raw, pageUrl) } }
+                    .awaitAll()
+                    .toMap()
             }
             val candidates = mutableListOf<NativeStreamCandidate>()
             for (raw in cleaned) {
-                if (isTuki) {
-                    // TukiPlay keeps its session-protected proxy/CDN URL
-                    // untouched: probing it without the edge-data cookie
-                    // resolves to URLs ExoPlayer cannot open.
-                    candidates += NativeStreamCandidate(
-                        raw, referer, UA, LABEL_DIRECT,
-                        is4k = payloadIs4k || FourKGate.labelIndicates4k(raw)
-                    )
-                    continue
-                }
                 // Offer every rendition of the master from highest to lowest,
                 // then the master itself as last resort. The player starts at
                 // the maximum quality, but can step down quickly if the device
@@ -164,14 +159,10 @@ object NativeHlsResolver {
         try {
             val html = get(pageUrl, referer) ?: return@withContext emptyList()
             val host = hostOf(pageUrl)
-            val isTuki = host.endsWith("tukiplay.com")
+            if (host.endsWith("tukiplay.com")) {
+                return@withContext tukiCandidates(html, pageUrl, limits, referer)
+            }
             val streams = when {
-                isTuki ->
-                    resolveTukiCandidatesFromHtml(html, pageUrl, limits).ifEmpty {
-                        resolveFromHtml(html, pageUrl, referer, limits)
-                            ?.let { listOf(it) }
-                            .orEmpty()
-                    }
                 host.endsWith("vimeus.com") || host.endsWith("vimeus.net") ->
                     resolveVimeusFromHtml(html, pageUrl, limits)
                         ?.let { listOf(it) }
@@ -185,24 +176,13 @@ object NativeHlsResolver {
                 .filter { it.startsWith("http", true) }
                 .distinct()
             val payloadIs4k = FourKGate.textAdvertises4k(html)
-            val ladders = if (isTuki) {
-                emptyMap()
-            } else {
-                coroutineScope {
-                    cleaned.map { raw -> async { raw to analyzeLadder(raw, referer) } }
-                        .awaitAll()
-                        .toMap()
-                }
+            val ladders = coroutineScope {
+                cleaned.map { raw -> async { raw to analyzeLadder(raw, referer) } }
+                    .awaitAll()
+                    .toMap()
             }
             val candidates = mutableListOf<NativeStreamCandidate>()
             for (raw in cleaned) {
-                if (isTuki) {
-                    candidates += NativeStreamCandidate(
-                        raw, referer, UA, LABEL_DIRECT,
-                        is4k = payloadIs4k || FourKGate.labelIndicates4k(raw)
-                    )
-                    continue
-                }
                 val ladder = ladders[raw]
                 val playable = ladder?.playableVariants.orEmpty()
                 if (playable.isNotEmpty()) {
@@ -412,47 +392,154 @@ object NativeHlsResolver {
             .toList()
     }
 
-    private fun resolveTukiFromHtml(
-        html: String,
-        pageUrl: String,
-        limits: PlaybackTuning.VideoLimits?
-    ): String? = resolveTukiCandidatesFromHtml(html, pageUrl, limits).firstOrNull()
+    /**
+     * One resolved TukiPlay stream plus the exact headers/cookie the page's
+     * own player uses for it. The proxy URL only answers with the PHPSESSID
+     * cookie set by /edge-data; the direct CDN master only answers with the
+     * Referer/Origin/User-Agent that the clean-player page hands over.
+     */
+    internal data class ResolvedLink(
+        val url: String,
+        val referer: String,
+        val userAgent: String,
+        val cookie: String = ""
+    )
 
-    private fun resolveTukiCandidatesFromHtml(
+    /** Cookie-bearing client kept alive between /edge-data and clean-player. */
+    private class TukiSession(
+        val client: OkHttpClient,
+        val cookie: String
+    )
+
+    /**
+     * TukiPlay Clean Player (PelixPlay) flow:
+     *  1. PELIX_CONFIG gives the page token and the preferred server link.
+     *  2. POST /edge-data with that link/token sets the PHPSESSID cookie and
+     *     returns the session-protected proxy (stream_url) plus a CDN master.
+     *  3. The returned clean-player URL is opened with the same cookie jar to
+     *     read its data-config: fresh `src` (CDN), `cleanUrl` (proxy) and the
+     *     headers (Referer/Origin/User-Agent) required by the CDN.
+     * Every resulting URL becomes a candidate with its own headers/cookie so
+     * ExoPlayer can play it natively and fail over to the next one.
+     */
+    private fun tukiCandidates(
         html: String,
         pageUrl: String,
-        limits: PlaybackTuning.VideoLimits?
-    ): List<String> {
-        val text = normalizeText(html)
-        extractBestVariantFromText(text, pageUrl, limits)?.let { return listOf(it) }
-        val configJson = PELIX_CONFIG.find(text)?.groupValues?.getOrNull(1)
-            ?: return emptyList()
-        val config = runCatching { JSONObject(configJson) }.getOrNull() ?: return emptyList()
-        // TukiPlay's Clean Player (PelixPlay) no longer exposes the stream
-        // directly. It resolves servers through a form POST to /edge-data
-        // that needs: the base64 server `link`, the page token/validtime and
-        // the session cookie that the POST sets (the returned proxy stream
-        // must carry it). Reproduce exactly what pelixplay.js does.
-        val token = config.optJSONObject("token")
-        val base = runCatching {
-            URI(pageUrl).let {
-                "${it.scheme}://${it.host}"
-            }
-        }.getOrDefault("https://tukiplay.com")
-        val playerConfig = resolveTukiEdgeData(config, token, base)
-        return if (playerConfig != null) {
-            extractPlayableCandidates(playerConfig)
+        limits: PlaybackTuning.VideoLimits?,
+        fallbackReferer: String
+    ): List<NativeStreamCandidate> {
+        val payloadIs4k = FourKGate.textAdvertises4k(html)
+        // TukiPlay only accepts its own origin as Referer; never send a deep
+        // page URL as Referer to the proxy/CDN.
+        val origin = runCatching {
+            URI(pageUrl).let { "${it.scheme}://${it.host}/" }
+        }.getOrDefault("https://tukiplay.com/")
+        val safeReferer = if (fallbackReferer.startsWith(origin, ignoreCase = true)) {
+            fallbackReferer
         } else {
-            legacyTukiFallbackCandidates(html, config, pageUrl, limits)
+            origin
         }
+        return resolveTukiLinks(html, pageUrl, limits, safeReferer)
+            .filter { it.url.startsWith("http", true) }
+            .distinctBy { it.url }
+            .map { link ->
+                NativeStreamCandidate(
+                    url = link.url,
+                    referer = link.referer.ifBlank { safeReferer },
+                    userAgent = link.userAgent.ifBlank { UA },
+                    label = LABEL_DIRECT,
+                    is4k = payloadIs4k || FourKGate.labelIndicates4k(link.url),
+                    cookie = link.cookie,
+                    exactHeaders = true
+                )
+            }
     }
 
-    /** New PelixPlay flow: POST /edge-data and return the proxied/direct stream. */
+    private fun resolveTukiLinks(
+        html: String,
+        pageUrl: String,
+        limits: PlaybackTuning.VideoLimits?,
+        fallbackReferer: String
+    ): List<ResolvedLink> {
+        val text = normalizeText(html)
+        val configJson = PELIX_CONFIG.find(text)?.groupValues?.getOrNull(1)
+        val config = configJson?.let { runCatching { JSONObject(it) }.getOrNull() }
+
+        // NOTE: the PELIX_CONFIG embeds the raw CDN master of the picked server
+        // (stream_url / live). Extracting that URL with a generic regex used to
+        // short-circuit the whole flow and hand ExoPlayer a link without the
+        // Referer/Origin the CDN requires, so TukiPlay never played. The site's
+        // own flow must run first and the generic extraction stays as the last
+        // resort only.
+        if (config != null) {
+            val token = config.optJSONObject("token")
+            val base = runCatching {
+                URI(pageUrl).let {
+                    "${it.scheme}://${it.host}"
+                }
+            }.getOrDefault("https://tukiplay.com")
+            val originReferer = base + "/"
+            val picked = runCatching {
+                pickTukiServer(config.optJSONObject("langs") ?: JSONObject())
+            }.getOrNull()
+            val extraDirect = listOfNotNull(
+                picked?.optString("stream_url")?.trim()?.takeIf { it.startsWith("http", true) },
+                picked?.optString("live")?.trim()?.takeIf { it.contains(".m3u8", true) }
+            )
+
+            // 1. The real flow of the site: token + server link -> POST
+            //    /edge-data (sets PHPSESSID) -> clean-player page (fresh src /
+            //    cleanUrl and the headers required by the CDN).
+            val edgeResult = resolveTukiEdgeData(config, token, base)
+            if (edgeResult != null) {
+                val (edge, session) = edgeResult
+                val cleanPage = edge.optString("url").trim()
+                val cleanHtml = if (cleanPage.startsWith("http", true)) {
+                    get(cleanPage, originReferer, session.client)
+                } else {
+                    null
+                }
+                val links = buildTukiLinks(
+                    cleanHtml = cleanHtml,
+                    edge = edge,
+                    cookie = session.cookie,
+                    originReferer = originReferer,
+                    extraDirect = extraDirect
+                )
+                if (links.isNotEmpty()) return links
+            }
+
+            // 2. /edge-data did not answer: read the clean-player page of the
+            //    chosen server directly (the URL the page would redirect to).
+            val directPlay = picked?.optString("play").orEmpty().trim()
+            if (directPlay.startsWith("http", true)) {
+                val cleanHtml = get(directPlay, originReferer, HttpClients.api)
+                val links = buildTukiLinks(
+                    cleanHtml = cleanHtml,
+                    edge = null,
+                    cookie = "",
+                    originReferer = originReferer,
+                    extraDirect = extraDirect
+                )
+                if (links.isNotEmpty()) return links
+            }
+        }
+
+        // 3. Last resort: a plain m3u8 in the payload or the legacy play pages.
+        extractBestVariantFromText(text, pageUrl, limits)?.let {
+            return listOf(ResolvedLink(it, fallbackReferer, UA))
+        }
+        if (config == null) return emptyList()
+        return legacyTukiFallbackCandidates(html, config, pageUrl, limits)
+            .map { ResolvedLink(it, fallbackReferer, UA) }
+    }
+
+    /** POST /edge-data and return its JSON plus the session cookie client. */
     private fun resolveTukiEdgeData(
         config: JSONObject,
         token: JSONObject?,
         base: String
-    ): JSONObject? {
+    ): Pair<JSONObject, TukiSession>? {
         val validtime = token?.optString("validtime").orEmpty()
         val tokenValue = token?.optString("token").orEmpty()
         if (validtime.isBlank() || tokenValue.isBlank()) return null
@@ -464,6 +551,67 @@ object NativeHlsResolver {
         if (link.isBlank()) return null
 
         return postEdge(base + edgePath, link, validtime, tokenValue)
+    }
+
+    /**
+     * Pure builder of the TukiPlay playback candidates, in playback order:
+     *  1. Proxy (cleanUrl from the clean player, or stream_url from /edge-data)
+     *     with the PHPSESSID cookie set by /edge-data. This is the link the
+     *     site's own player uses first (useProxyFirst).
+     *  2. Fresh CDN master `src` from the clean-player data-config, carrying
+     *     the Referer/Origin/User-Agent that data-config requires.
+     *  3. Raw CDN master returned by /edge-data (cdn_url), then any extra
+     *     direct master from PELIX_CONFIG (stream_url, live), with the same
+     *     headers, as failover.
+     */
+    internal fun buildTukiLinks(
+        cleanHtml: String?,
+        edge: JSONObject?,
+        cookie: String,
+        originReferer: String,
+        extraDirect: List<String> = emptyList()
+    ): List<ResolvedLink> {
+        val links = mutableListOf<ResolvedLink>()
+        val cleanConfig = cleanHtml?.let { extractTukiDataConfig(it) }
+        val headerObj = cleanConfig?.optJSONObject("headers")
+        val directReferer = headerObj?.optString("Referer").orEmpty().trim()
+            .ifBlank { originReferer }
+        val directUa = headerObj?.optString("User-Agent").orEmpty().trim()
+            .ifBlank { UA }
+        val proxy = cleanConfig?.optString("cleanUrl").orEmpty().trim()
+            .ifBlank { edge?.optString("stream").orEmpty().trim() }
+        if (proxy.startsWith("http", true)) {
+            links += ResolvedLink(normalizeUrl(proxy), originReferer, UA, cookie)
+        }
+        val src = cleanConfig?.optString("src").orEmpty().trim()
+        if (src.startsWith("http", true)) {
+            links += ResolvedLink(normalizeUrl(src), directReferer, directUa)
+        }
+        val directMasters = buildList {
+            edge?.optString("cdn").orEmpty().trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            addAll(extraDirect)
+        }
+        for (raw in directMasters) {
+            val url = normalizeUrl(raw)
+            if (url.startsWith("http", true)) {
+                links += ResolvedLink(url, directReferer, directUa)
+            }
+        }
+        return links.distinctBy { it.url }
+    }
+
+    /** Parses `data-config="..."` (JSON encoded with HTML entities) of a clean-player page. */
+    internal fun extractTukiDataConfig(html: String): JSONObject? {
+        val raw = TUKI_DATA_CONFIG.find(html)?.groupValues?.getOrNull(1) ?: return null
+        val decoded = raw
+            .replace("&quot;", "\"")
+            .replace("&#039;", "'")
+            .replace("&#39;", "'")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&amp;", "&")
+            .replace("\\/", "/")
+        return runCatching { JSONObject(decoded) }.getOrNull()
     }
 
     /**
@@ -510,11 +658,18 @@ object NativeHlsResolver {
         return preferred.maxWithOrNull(Comparator.comparingLong { it.first })?.second
     }
 
-    private fun postEdge(edgeUrl: String, link: String, validtime: String, token: String): JSONObject? {
+    private fun postEdge(
+        edgeUrl: String,
+        link: String,
+        validtime: String,
+        token: String
+    ): Pair<JSONObject, TukiSession>? {
         // /edge-data sets a session cookie that the returned proxy stream
-        // URL must carry. Use a cookie-bearing client for both requests.
+        // URL must carry. Keep the cookie-bearing client for the clean-player
+        // page fetch and export the cookie for the native player.
+        val cookieJar = InMemoryCookieJar()
         val cookieClient = HttpClients.api.newBuilder()
-            .cookieJar(InMemoryCookieJar())
+            .cookieJar(cookieJar)
             .build()
         return try {
             val body = okhttp3.FormBody.Builder()
@@ -522,10 +677,12 @@ object NativeHlsResolver {
                 .add("validtime", validtime)
                 .add("token", token)
                 .build()
+            val origin = edgeUrl.substringBefore("/edge")
             val request = Request.Builder()
                 .url(edgeUrl)
                 .header("User-Agent", UA)
-                .header("Referer", edgeUrl.substringBefore("/edge"))
+                .header("Referer", origin + "/")
+                .header("Origin", origin)
                 .header("Accept", "application/json,text/plain,*/*")
                 .post(body)
                 .build()
@@ -536,36 +693,19 @@ object NativeHlsResolver {
                     .getOrNull()
                     ?.takeIf { it.optInt("codigo", -1) == 200 }
                     ?: return null
-                // The proxy URL (stream_url) is the reliable, same-origin one;
-                // cdn_url is the raw CDN. Offer both when available.
+                // stream_url is the session-protected same-origin proxy,
+                // cdn_url the raw CDN master and url the clean-player page
+                // that exposes the fresh links plus their required headers.
                 val out = JSONObject()
                 out.put("stream", normalizeUrl(json.optString("stream_url")))
                 out.put("cdn", normalizeUrl(json.optString("cdn_url")))
-                out.put("referer", edgeUrl.substringBefore("/edge") + "/")
-                // Warm the proxy with the cookie so ExoPlayer gets a live
-                // session instead of a 403 on its own first request.
-                val stream = out.optString("stream")
-                if (stream.startsWith("http", true)) {
-                    warmProxy(cookieClient, stream, out.optString("referer"))
-                }
-                out
+                out.put("url", normalizeUrl(json.optString("url")))
+                out.put("referer", origin + "/")
+                val session = TukiSession(cookieClient, cookieJar.headerFor(edgeUrl))
+                out to session
             }
         } catch (_: Throwable) {
             null
-        }
-    }
-
-    private fun warmProxy(client: OkHttpClient, url: String, referer: String) {
-        try {
-            val req = Request.Builder()
-                .url(url)
-                .header("User-Agent", UA)
-                .header("Referer", referer)
-                .header("Accept", "*/*")
-                .get()
-                .build()
-            client.newCall(req).execute().use { /* session warmed */ }
-        } catch (_: Throwable) {
         }
     }
 
@@ -831,7 +971,11 @@ object NativeHlsResolver {
         return payload
     }
 
-    private fun get(url: String, referer: String): String? {
+    private fun get(
+        url: String,
+        referer: String,
+        client: OkHttpClient = HttpClients.api
+    ): String? {
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", UA)
@@ -839,7 +983,7 @@ object NativeHlsResolver {
             .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
             .get()
             .build()
-        return HttpClients.api.newCall(request).execute().use { response ->
+        return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val body = response.body?.bytes() ?: return null
             if (body.size > 4 * 1024 * 1024) return null
@@ -873,6 +1017,12 @@ object NativeHlsResolver {
                 // if still valid.
                 return candidates.filter { it.expiresAt >= now }
             }
+        }
+
+        /** `name=value; name2=value2` header for the cookies stored for [url]. */
+        fun headerFor(url: String): String {
+            val parsed = runCatching { url.toHttpUrlOrNull() }.getOrNull() ?: return ""
+            return loadForRequest(parsed).joinToString("; ") { "${it.name}=${it.value}" }
         }
     }
 }

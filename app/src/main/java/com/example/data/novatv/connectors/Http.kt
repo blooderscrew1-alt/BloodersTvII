@@ -26,15 +26,24 @@ object Http {
     .retryOnConnectionFailure(true)
     .build()
 
+  // Clients tuned per call timeout. newBuilder() shares the connection pool,
+  // but building one per request still allocated on every connector call.
+  private val timeoutClients = java.util.concurrent.ConcurrentHashMap<Int, OkHttpClient>()
+
+  private fun clientFor(timeoutMs: Int): OkHttpClient = when {
+    timeoutMs <= 0 -> client
+    else -> timeoutClients.computeIfAbsent(timeoutMs) {
+      client.newBuilder().callTimeout(it.toLong(), TimeUnit.MILLISECONDS).build()
+    }
+  }
+
   @JvmStatic
   fun text(url: String, headers: Map<String, String> = emptyMap(), timeoutMs: Int = 0): String {
     val request = Request.Builder().url(url)
     request.header("User-Agent", UA)
     request.header("Accept", "text/html,application/json,application/xml,text/plain,*/*")
     headers.forEach { (k, v) -> if (v.isNotEmpty()) request.header(k, v) }
-    val call = if (timeoutMs > 0) {
-      client.newBuilder().callTimeout(timeoutMs.toLong(), TimeUnit.MILLISECONDS).build().newCall(request.build())
-    } else client.newCall(request.build())
+    val call = clientFor(timeoutMs).newCall(request.build())
     call.execute().use { response ->
       val body: ResponseBody = response.body ?: throw IOException("Respuesta vacía de $url")
       val bytes = body.bytes()
