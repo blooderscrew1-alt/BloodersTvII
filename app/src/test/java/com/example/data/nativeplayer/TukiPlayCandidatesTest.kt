@@ -146,6 +146,24 @@ class TukiPlayCandidatesTest {
     }
 
     @Test
+    fun lowercaseHeadersInCleanPlayerAreHonoured() {
+        val cleanHtml = """<div data-config="{&quot;cleanUrl&quot;:&quot;https://tukiplay.com/edge/lower&quot;,&quot;src&quot;:&quot;https://cdn.example.com/lower.m3u8&quot;,&quot;headers&quot;:{&quot;referer&quot;:&quot;https://ref.example/&quot;,&quot;user-agent&quot;:&quot;UA-Lower/1.0&quot;}}"></div>"""
+        val links = NativeHlsResolver.buildTukiLinks(
+            cleanHtml = cleanHtml,
+            edge = null,
+            cookie = "PHPSESSID=abc123",
+            originReferer = origin
+        )
+        assertEquals(
+            listOf("https://tukiplay.com/edge/lower", "https://cdn.example.com/lower.m3u8"),
+            links.map { it.url }
+        )
+        val direct = links[1]
+        assertEquals("https://ref.example/", direct.referer)
+        assertEquals("UA-Lower/1.0", direct.userAgent)
+    }
+
+    @Test
     fun candidateKeepsCookieThroughIntentSerialization() {
         val original = NativeStreamCandidate(
             url = "https://tukiplay.com/clean-player/stream/s_1?sig=x",

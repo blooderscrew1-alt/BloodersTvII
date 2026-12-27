@@ -89,7 +89,38 @@ class PlaybackTuningTest {
         assertEquals(45_000, policy.maxBufferMs)
         assertTrue(policy.targetBufferBytes <= 64 * 1024 * 1024)
         assertTrue(policy.targetBufferBytes <= (512L * 1024 * 1024 / 8).toInt())
-        assertTrue(policy.backBufferMs <= 10_000)
+        assertTrue(policy.backBufferMs <= 2_000)
+    }
+
+    @Test
+    fun `byte bounded buffer prioritises time so the byte cap never starves playback`() {
+        val normal = PlaybackTuning.loadControlPolicy(
+            maxMemoryBytes = 512L * 1024 * 1024,
+            lowRam = false,
+            minBufferMs = 6_000,
+            maxBufferMs = 45_000,
+            playbackBufferMs = 1_200,
+            afterRebufferMs = 3_000
+        )
+        // Without time priority a high-bitrate stream filled the byte target
+        // before minBuffer and then stalled every few seconds.
+        assertTrue(normal.prioritizeTimeOverSize)
+        assertFalse(normal.lowRam)
+        assertEquals(2_000, normal.backBufferMs)
+
+        val lowRam = PlaybackTuning.loadControlPolicy(
+            maxMemoryBytes = 128L * 1024 * 1024,
+            lowRam = true,
+            minBufferMs = 4_000,
+            maxBufferMs = 25_000,
+            playbackBufferMs = 1_200,
+            afterRebufferMs = 2_000
+        )
+        assertTrue(lowRam.prioritizeTimeOverSize)
+        assertTrue(lowRam.lowRam)
+        assertEquals(1_000, lowRam.backBufferMs)
+        // The back buffer must not hold the allocator at the byte cap.
+        assertTrue(lowRam.backBufferMs < normal.backBufferMs)
     }
 
     @Test
