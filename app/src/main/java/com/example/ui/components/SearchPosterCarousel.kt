@@ -235,6 +235,19 @@ fun SearchPosterCarousel(
                             }
                         )
                 ) {
+                    // Inicial visible al instante: si el póster tarda o falla
+                    // (hosts caídos de Magis) la tarjeta nunca queda vacía.
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = items[page].title.take(1).uppercase(),
+                            color = Color(0xFF53677A),
+                            fontSize = 42.sp,
+                            fontWeight = FontWeight.Black
+                        )
+                    }
                     if (!items[page].posterUrl.isNullOrBlank()) {
                         AsyncImage(
                             model = posterRequest,
@@ -242,18 +255,6 @@ fun SearchPosterCarousel(
                             contentScale = ContentScale.Crop,
                             modifier = Modifier.fillMaxSize()
                         )
-                    } else {
-                        Box(
-                            modifier = Modifier.fillMaxSize(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = items[page].title.take(1).uppercase(),
-                                color = Color(0xFF53677A),
-                                fontSize = 42.sp,
-                                fontWeight = FontWeight.Black
-                            )
-                        }
                     }
 
                     Box(

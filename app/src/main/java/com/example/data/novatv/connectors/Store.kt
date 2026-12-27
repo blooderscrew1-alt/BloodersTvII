@@ -39,4 +39,8 @@ object Store {
 
   fun addonSources(): JSONArray = try { JSONArray(get("addons", "[]")) } catch (_: Throwable) { JSONArray() }
   fun saveAddonSources(value: JSONArray) = put("addons", value.toString())
+
+  /** Últimas semillas válidas de Magis descargadas (evita esperar la red al abrir la app). */
+  fun cachedMagisSeeds(): String = get("magis_seeds", "")
+  fun saveCachedMagisSeeds(value: String) = put("magis_seeds", value)
 }

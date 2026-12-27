@@ -5,6 +5,7 @@ import com.example.data.novatv.connectors.AddonConnector
 import com.example.data.novatv.connectors.Assets
 import com.example.data.novatv.connectors.ConnectorHub
 import com.example.data.novatv.connectors.Http
+import com.example.data.novatv.connectors.MagisConnector
 import com.example.data.novatv.connectors.MovieZoneConnector
 import com.example.data.novatv.connectors.Store
 import org.json.JSONArray
@@ -185,16 +186,8 @@ object Novatv {
         return parseRows(res.optJSONArray("rows"))
     }
 
-    fun search(query: String): List<NovatvCard> {
-        val q = query.trim()
-        if (q.length < 2) return emptyList()
-        val payload = basePayload()
-            .put("query", q)
-            .put("value", q)
-            .put("pageNum", 1)
-            .put("page", 1)
-        val res = ConnectorHub.call("search", payload)
-        val arr = res.optJSONArray("items") ?: return emptyList()
+    private fun cardsFromItems(arr: JSONArray?): List<NovatvCard> {
+        if (arr == null) return emptyList()
         val out = ArrayList<NovatvCard>()
         val seen = HashSet<String>()
         for (i in 0 until arr.length()) {
@@ -203,6 +196,38 @@ object Novatv {
             if (seen.add(card.id)) out.add(card)
         }
         return out
+    }
+
+    private fun searchPayload(q: String): JSONObject = basePayload()
+        .put("query", q)
+        .put("value", q)
+        .put("pageNum", 1)
+        .put("page", 1)
+
+    /**
+     * Búsqueda rápida solo en Magis (sin esperar a MovieZone, Xtream, Archive
+     * ni al resto de conectores NovaTV). La búsqueda unificada la usa para
+     * mostrar los resultados de Magis en cuanto el portal responde.
+     */
+    fun searchMagis(query: String): List<NovatvCard> {
+        val q = query.trim()
+        if (q.length < 2) return emptyList()
+        if (cfgStore?.isConnectorEnabled("magis") == false) return emptyList()
+        val res = ConnectorHub.call("searchMagis", searchPayload(q))
+        return cardsFromItems(res.optJSONArray("items"))
+    }
+
+    /** Precarga en segundo plano las semillas/sesión de Magis (no bloquea). */
+    fun warmUp() {
+        if (cfgStore?.isConnectorEnabled("magis") == false) return
+        try { MagisConnector.warmUp() } catch (_: Throwable) {}
+    }
+
+    fun search(query: String): List<NovatvCard> {
+        val q = query.trim()
+        if (q.length < 2) return emptyList()
+        val res = ConnectorHub.call("search", searchPayload(q))
+        return cardsFromItems(res.optJSONArray("items"))
     }
 
     fun detail(card: NovatvCard): NovatvDetail {

@@ -72,6 +72,9 @@ class MainActivity : ComponentActivity() {
 
         repository = IptvRepository(applicationContext)
         playerManager = SmartPlayerManager(applicationContext)
+        // Magis: deja semillas y sesión listas en segundo plano para que la
+        // primera búsqueda no espere a la red.
+        com.example.data.novatv.Novatv.warmUp()
         deepLinkId.value = TvLauncherContent.itemIdFromDeepLink(intent?.data?.toString())
         deepLinkNonce.value += 1
 

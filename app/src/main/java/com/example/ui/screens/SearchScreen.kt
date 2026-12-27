@@ -78,6 +78,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
 import com.example.data.iptv.IptvSearchResult
 import com.example.data.iptv.IptvSeries
 import com.example.data.iptv.IptvSeriesGrouping
@@ -107,7 +109,6 @@ import com.example.ui.components.SearchPosterCarousel
 import com.example.ui.components.SearchPosterItem
 import com.example.ui.components.contentTypeLabelColor
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -305,13 +306,23 @@ fun SearchScreen(
 
         scope.launch {
             try {
+                // 1) Magis primero: sus resultados se pintan en cuanto responde
+                // el portal, sin esperar a MovieZone/Xtream/Archive del resto
+                // de conectores NovaTV.
+                val fast = withContext(Dispatchers.IO) { Novatv.searchMagis(cleanQuery) }
+                if (novatvSubmittedQuery == cleanQuery && fast.isNotEmpty()) {
+                    novatvResults = fast
+                    novatvError = null
+                }
+                // 2) Resto de conectores NovaTV (en paralelo dentro del hub);
+                // Magis sale de la caché de búsqueda y no se vuelve a pedir.
                 val result = withContext(Dispatchers.IO) { Novatv.search(cleanQuery) }
                 if (novatvSubmittedQuery == cleanQuery) {
                     novatvResults = result
                     novatvError = null
                 }
             } catch (e: Throwable) {
-                if (novatvSubmittedQuery == cleanQuery) {
+                if (novatvSubmittedQuery == cleanQuery && novatvResults.isEmpty()) {
                     novatvError = e.message?.takeIf { it.isNotBlank() }
                         ?: "Magis rechazó la búsqueda."
                 }
@@ -330,17 +341,13 @@ fun SearchScreen(
         val cleanQuery = searchText.trim()
         iptvSubmittedQuery = if (cleanQuery.length >= 2) cleanQuery else ""
         selectedUnifiedKey = null
+        // All providers start at once: searches are network-bound and Magis no
+        // longer waits behind NSRPlay/Vimeus/Unlimplay (nor behind the other
+        // NovaTV connectors, see submitNovatvSearch).
+        submitNovatvSearch()
         submitNsrSearch()
-        // Stagger the remaining providers so a low-end TV box is not
-        // saturated by three searches plus page loading at the same time.
-        scope.launch {
-            delay(300)
-            if (query.trim() == cleanQuery) submitUnlimplaySearch()
-            delay(300)
-            if (query.trim() == cleanQuery) submitVimeusSearch()
-            delay(300)
-            if (query.trim() == cleanQuery) submitNovatvSearch()
-        }
+        submitUnlimplaySearch()
+        submitVimeusSearch()
         keyboard?.hide()
         if (cleanQuery.length >= 2) {
             repository.addSearchHistory(cleanQuery)
@@ -438,6 +445,27 @@ fun SearchScreen(
             "Películas" -> novatvResults.filter { !it.isSeriesLike }
             "Series" -> novatvResults.filter { it.isSeriesLike }
             else -> novatvResults
+        }
+    }
+
+    // Magis: calienta en segundo plano las primeras portadas de los resultados
+    // para que el carrusel no espere a la red al desplazarse.
+    LaunchedEffect(novatvVisibleResults) {
+        val urls = novatvVisibleResults.asSequence()
+            .map { it.poster }
+            .filter { it.startsWith("http://", true) || it.startsWith("https://", true) }
+            .distinct()
+            .take(10)
+            .toList()
+        if (urls.isEmpty()) return@LaunchedEffect
+        val loader = context.imageLoader
+        for (url in urls) {
+            loader.enqueue(
+                ImageRequest.Builder(context.applicationContext)
+                    .data(url)
+                    .size(240, 340)
+                    .build()
+            )
         }
     }
 

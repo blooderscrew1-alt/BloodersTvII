@@ -5,6 +5,8 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import okhttp3.OkHttpClient
+import java.util.concurrent.TimeUnit
 
 /**
  * Global Coil configuration tuned for low-end devices: no crossfade animation,
@@ -25,6 +27,17 @@ class BloodersApplication : Application(), ImageLoaderFactory {
             .crossfade(false)
             .allowHardware(true)
             .respectCacheHeaders(false)
+            // Magis reparte sus pósters entre hosts que a veces no responden:
+            // cortamos la conexión pronto para que una portada caída no deje
+            // la tarjeta cargando durante 10 s.
+            .callFactory {
+                OkHttpClient.Builder()
+                    .connectTimeout(4, TimeUnit.SECONDS)
+                    .readTimeout(8, TimeUnit.SECONDS)
+                    .writeTimeout(8, TimeUnit.SECONDS)
+                    .retryOnConnectionFailure(true)
+                    .build()
+            }
             .memoryCache {
                 MemoryCache.Builder(this)
                     .maxSizePercent(0.15)

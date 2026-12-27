@@ -11,6 +11,11 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import android.util.Base64 as ABase64
 import java.util.UUID
+import java.util.concurrent.Callable
+import java.util.concurrent.ExecutionException
+import java.util.concurrent.ExecutorCompletionService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
@@ -50,6 +55,8 @@ object MagisConnector {
   private const val SEEDS_ASSET = "www/data/seeds.json"
   private const val SESSION_MAX_AGE_MS = 3 * 60 * 60 * 1000L
   private const val SEED_MIN_LIFE_S = 10 * 60L
+  private const val SEEDS_TIMEOUT_S = 6L
+  private const val SEARCH_CACHE_TTL_MS = 60 * 1000L
   private const val SLB_TTL_MS = 60 * 1000L
 
   private val HOSTS = listOf(
@@ -86,7 +93,7 @@ object MagisConnector {
     .connectTimeout(4, TimeUnit.SECONDS)
     .readTimeout(9, TimeUnit.SECONDS)
     .writeTimeout(6, TimeUnit.SECONDS)
-    .callTimeout(12, TimeUnit.SECONDS)
+    .callTimeout(10, TimeUnit.SECONDS)
     .followRedirects(true)
     .retryOnConnectionFailure(true)
     .build()
@@ -100,8 +107,11 @@ object MagisConnector {
   private var session: MSession? = null
   private var seeds: MutableList<Seed> = mutableListOf()
   private var seedsAt = 0L
+  private var seedsLoaded = false
   private val deadSeeds = HashSet<String>()
   private var hostIndex = 0
+  /** Búsquedas recientes (clave "pagina|consulta" -> momento, respuesta). */
+  private val searchCache = HashMap<String, Pair<Long, JSONObject>>()
   private var slb: JSONObject? = null
   private var slbAt = 0L
   /** Mapa id de episodio ("portal_<id>") -> contentId de la temporada/serie para startPlayVOD. */
@@ -209,10 +219,33 @@ object MagisConnector {
       list.shuffle()
       seeds = list
       seedsAt = System.currentTimeMillis()
+      persistSeedsLocked()
     }
   }
 
+  /** Guarda las semillas vigentes para no volver a descargarlas en cada apertura. */
+  private fun persistSeedsLocked() {
+    try {
+      val arr = JSONArray()
+      for (s in seeds) {
+        arr.put(JSONObject().put("userId", s.userId).put("userToken", s.userToken).put("sn", s.sn).put("exp", s.exp))
+      }
+      if (arr.length() > 0) Store.saveCachedMagisSeeds(JSONObject().put("seeds", arr).toString())
+    } catch (_: Throwable) {}
+  }
+
+  /** Carga una sola vez las semillas guardadas en disco (sin red). */
+  private fun loadCachedSeeds() {
+    synchronized(lock) {
+      if (seedsLoaded) return
+      seedsLoaded = true
+    }
+    val cached = try { Store.cachedMagisSeeds() } catch (_: Throwable) { "" }
+    if (cached.isNotBlank()) try { parseSeeds(cached) } catch (_: Throwable) {}
+  }
+
   private fun fetchSeeds(force: Boolean) {
+    loadCachedSeeds()
     synchronized(lock) {
       val fresh = System.currentTimeMillis() - seedsAt < 10 * 60 * 1000L
       val usable = seeds.any { !deadSeeds.contains(seedKey(it)) && (it.exp == 0L || it.exp > System.currentTimeMillis() / 1000 + SEED_MIN_LIFE_S) }
@@ -223,7 +256,7 @@ object MagisConnector {
         .header("User-Agent", "NovaTV/1.0 (Android TV)")
         .header("Accept", "application/json")
         .build()
-      client.newBuilder().callTimeout(14, TimeUnit.SECONDS).build().newCall(req).execute().use { resp ->
+      client.newBuilder().callTimeout(SEEDS_TIMEOUT_S, TimeUnit.SECONDS).build().newCall(req).execute().use { resp ->
         val body = resp.body?.string() ?: ""
         if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
         parseSeeds(body)
@@ -235,6 +268,22 @@ object MagisConnector {
       val bundled = Assets.text(SEEDS_ASSET)
       synchronized(lock) { if (seeds.isEmpty()) parseSeeds(bundled) }
     } catch (_: Throwable) {}
+  }
+
+  /**
+   * Precarga semillas y sesión en segundo plano al abrir la app: la primera
+   * búsqueda de Magis ya no paga la descarga de semillas ni la activación.
+   */
+  fun warmUp() {
+    Thread({
+      try {
+        fetchSeeds(false)
+        try { ensureSession() } catch (_: Throwable) {}
+      } catch (_: Throwable) {}
+    }, "magis-warmup").apply {
+      isDaemon = true
+      priority = Thread.MIN_PRIORITY
+    }.start()
   }
 
   private fun usableSeedLocked(): Seed? {
@@ -356,61 +405,94 @@ object MagisConnector {
   // ---------------------------------------------------------------------------
   // Transporte
   // ---------------------------------------------------------------------------
-  private fun postEncrypted(method: String, body: JSONObject): JSONObject {
-    val payload = encryptBody(body.toString())
-    var lastErr: Throwable? = null
-    val startHost = synchronized(lock) { hostIndex }
-    val startedAt = System.currentTimeMillis()
-    for (offset in HOSTS.indices) {
-      // No encadenar timeouts: el puente JS espera como máximo 60 s.
-      if (offset > 0 && System.currentTimeMillis() - startedAt > 32_000L) break
-      val idx = (startHost + offset) % HOSTS.size
-      val host = HOSTS[idx]
-      try {
-        val trace = UUID.randomUUID().toString()
-        val meta = md5Hex(trace + CLIENT_META_SALT)
-        val req = Request.Builder()
-          .url("https://$host/api/portalCore/$method")
-          .header("apk", APP_ID)
-          .header("apkVer", APK_VER_HEADER)
-          .header("spkgVer", SPKG_VER)
-          .header("X-Request-Trace", trace)
-          .header("X-Client-Meta", meta)
-          .header("User-Agent", UA_PORTAL)
-          .header("Accept", "application/json")
-          .post(payload.toRequestBody(mediaJson))
-          .build()
-        client.newCall(req).execute().use { resp ->
-          val raw = resp.body?.string() ?: ""
-          if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} en $method")
-          val json = try { JSONObject(raw) } catch (e: Throwable) { throw IOException("Magis: respuesta no JSON en $method") }
-          val code = trim(json.opt("returnCode"))
-          if (code.isNotEmpty() && code != "0") {
-            throw PortalException(code, trim(json.opt("errorMessage")))
-          }
-          synchronized(lock) { hostIndex = idx }
-          val data = json.opt("data")
-          return when (data) {
-            null, JSONObject.NULL -> JSONObject()
-            is JSONObject -> data
-            is String -> {
-              if (data.isEmpty()) JSONObject()
-              else try {
-                val dec = decryptBlob(data)
-                JSONObject(dec)
-              } catch (e: Throwable) {
-                throw IOException("Magis: no se pudo descifrar la respuesta de $method (${e.message})")
-              }
-            }
-            is JSONArray -> JSONObject().put("_array", data)
-            else -> JSONObject().put("value", data)
+  /** Envía una petición cifrada a un host concreto y devuelve el `data` ya descifrado. */
+  private fun postToHost(host: String, method: String, payload: String): JSONObject {
+    val trace = UUID.randomUUID().toString()
+    val meta = md5Hex(trace + CLIENT_META_SALT)
+    val req = Request.Builder()
+      .url("https://$host/api/portalCore/$method")
+      .header("apk", APP_ID)
+      .header("apkVer", APK_VER_HEADER)
+      .header("spkgVer", SPKG_VER)
+      .header("X-Request-Trace", trace)
+      .header("X-Client-Meta", meta)
+      .header("User-Agent", UA_PORTAL)
+      .header("Accept", "application/json")
+      .post(payload.toRequestBody(mediaJson))
+      .build()
+    client.newCall(req).execute().use { resp ->
+      val raw = resp.body?.string() ?: ""
+      if (!resp.isSuccessful) throw IOException("HTTP ${resp.code} en $method")
+      val json = try { JSONObject(raw) } catch (e: Throwable) { throw IOException("Magis: respuesta no JSON en $method") }
+      val code = trim(json.opt("returnCode"))
+      if (code.isNotEmpty() && code != "0") {
+        throw PortalException(code, trim(json.opt("errorMessage")))
+      }
+      val data = json.opt("data")
+      return when (data) {
+        null, JSONObject.NULL -> JSONObject()
+        is JSONObject -> data
+        is String -> {
+          if (data.isEmpty()) JSONObject()
+          else try {
+            val dec = decryptBlob(data)
+            JSONObject(dec)
+          } catch (e: Throwable) {
+            throw IOException("Magis: no se pudo descifrar la respuesta de $method (${e.message})")
           }
         }
-      } catch (e: PortalException) {
-        throw e
-      } catch (e: Throwable) {
-        lastErr = e
+        is JSONArray -> JSONObject().put("_array", data)
+        else -> JSONObject().put("value", data)
       }
+    }
+  }
+
+  private fun postEncrypted(method: String, body: JSONObject): JSONObject {
+    val payload = encryptBody(body.toString())
+    val startHost = synchronized(lock) { hostIndex }
+    val order = HOSTS.indices.map { HOSTS[(startHost + it) % HOSTS.size] }
+    var lastErr: Throwable? = null
+    // 1) Primero el host que respondió la última vez (normalmente < 1 s).
+    try {
+      val data = postToHost(order[0], method, payload)
+      return data
+    } catch (e: PortalException) {
+      throw e
+    } catch (e: Throwable) {
+      lastErr = e
+    }
+    if (order.size == 1) {
+      throw IOException("Magis: no se pudo conectar con el portal (${lastErr?.message ?: "sin respuesta"})", lastErr)
+    }
+    // 2) Si el host actual falla por red, el resto se prueba en paralelo: gana
+    // la primera respuesta válida en lugar de encadenar timeouts de 10 hosts.
+    val pool = Executors.newFixedThreadPool(minOf(4, order.size - 1)) { r ->
+      Thread(r, "magis-host-race").apply { isDaemon = true }
+    }
+    val ecs = ExecutorCompletionService<Pair<Int, JSONObject>>(pool)
+    val futures = ArrayList<Future<Pair<Int, JSONObject>>>()
+    try {
+      for (i in 1 until order.size) {
+        val idx = (startHost + i) % HOSTS.size
+        val host = order[i]
+        futures += ecs.submit(Callable { idx to postToHost(host, method, payload) })
+      }
+      for (n in 1 until order.size) {
+        val fut = ecs.poll(10, TimeUnit.SECONDS) ?: break
+        try {
+          val (idx, data) = fut.get()
+          synchronized(lock) { hostIndex = idx }
+          return data
+        } catch (e: ExecutionException) {
+          val cause = e.cause ?: e
+          if (cause is PortalException) throw cause
+          lastErr = cause
+        } catch (_: Throwable) {
+        }
+      }
+    } finally {
+      for (f in futures) f.cancel(true)
+      pool.shutdownNow()
     }
     throw IOException("Magis: no se pudo conectar con el portal (${lastErr?.message ?: "sin respuesta"})", lastErr)
   }
@@ -459,11 +541,20 @@ object MagisConnector {
     for (i in 0 until list.length()) {
       val p = list.optJSONObject(i) ?: continue
       if (trim(p.opt("fileType")).equals(type, true)) {
-        val u = trim(p.opt("fileUrl"))
+        val u = imageUrl(p.opt("fileUrl"))
         if (u.isNotEmpty()) return u
       }
     }
     return ""
+  }
+
+  /** Normaliza las URLs de póster/arte (esquema relativo o http -> https). */
+  private fun imageUrl(raw: Any?): String {
+    var u = trim(raw)
+    if (u.isEmpty()) return ""
+    if (u.startsWith("//")) u = "https:$u"
+    else if (u.startsWith("http://", true)) u = "https://" + u.substring(7)
+    return u
   }
 
   private fun itemFromAsset(a: JSONObject, category: String, kindOverride: String? = null): JSONObject? {
@@ -566,9 +657,18 @@ object MagisConnector {
   fun search(query: String, page: Int = 1): JSONObject {
     val q = query.trim()
     if (q.isEmpty()) return JSONObject().put("ok", true).put("items", JSONArray()).put("total", 0).put("source", "magis")
+    val pageSafe = page.coerceAtLeast(1)
+    // La búsqueda completa de NovaTV vuelve a pedir Magis justo después de la
+    // búsqueda rápida: la caché evita repetir la petición al portal.
+    val key = "$pageSafe|${q.lowercase()}"
+    val now = System.currentTimeMillis()
+    synchronized(lock) {
+      val hit = searchCache[key]
+      if (hit != null && now - hit.first < SEARCH_CACHE_TTL_MS) return JSONObject(hit.second.toString())
+    }
     val res = api("v3/searchByName", JSONObject()
       .put("value", q).put("type", "1").put("columnId", "").put("filter", "")
-      .put("pageNum", page.coerceAtLeast(1)).put("pageSize", 50))
+      .put("pageNum", pageSafe).put("pageSize", 50))
     val items = JSONArray()
     val seen = HashSet<String>()
     val groups = res.optJSONArray("searchItemList") ?: JSONArray()
@@ -579,8 +679,28 @@ object MagisConnector {
         if (seen.add(item.optString("id"))) items.put(item)
       }
     }
-    return JSONObject().put("ok", true).put("items", items)
+    val out = JSONObject().put("ok", true).put("items", items)
       .put("total", res.optInt("totalSize", items.length())).put("source", "magis")
+    if (items.length() > 0) {
+      synchronized(lock) {
+        if (searchCache.size >= 16) searchCache.clear()
+        searchCache[key] = System.currentTimeMillis() to JSONObject(out.toString())
+      }
+    }
+    return out
+  }
+
+  /** Solo para pruebas: olvida sesión, semillas y búsquedas recientes. */
+  internal fun resetForTests() {
+    synchronized(lock) {
+      session = null
+      seeds = mutableListOf()
+      seedsAt = 0L
+      seedsLoaded = false
+      deadSeeds.clear()
+      searchCache.clear()
+      hostIndex = 0
+    }
   }
 
   private fun itemData(contentId: String, type: String): JSONObject =

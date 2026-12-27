@@ -275,6 +275,14 @@ private fun UnifiedSourceTile(
                     shape = shape
                 )
         ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = source.title.take(1).uppercase(),
+                    color = Color(0xFF53677A),
+                    fontSize = 40.sp,
+                    fontWeight = FontWeight.Black
+                )
+            }
             if (!source.posterUrl.isNullOrBlank()) {
                 AsyncImage(
                     model = posterRequest,
@@ -282,15 +290,6 @@ private fun UnifiedSourceTile(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
-            } else {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = source.title.take(1).uppercase(),
-                        color = Color(0xFF53677A),
-                        fontSize = 40.sp,
-                        fontWeight = FontWeight.Black
-                    )
-                }
             }
             Box(
                 modifier = Modifier

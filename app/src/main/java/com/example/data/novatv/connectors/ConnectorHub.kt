@@ -2,10 +2,15 @@ package com.example.data.novatv.connectors
 
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.Callable
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /** Despacha las llamadas del puente JS a los conectores portados. */
 object ConnectorHub {
   private const val SOURCE_MAGIS = "magis"
+  /** Tiempo máximo que la búsqueda espera a los conectores secundarios. */
+  private const val SEARCH_EXTRAS_BUDGET_MS = 7_000L
   /** Categorías de TV en vivo que no vienen de los catálogos empaquetados. */
   private val LIVE_SPECIAL_CATS = listOf("Magis", "TvPlus", "TV Mundial", "Addons TV")
   private const val XT_PREFIX = "xt|"
@@ -430,6 +435,88 @@ object ConnectorHub {
 
   private fun isPortalId(id: String): Boolean = id.startsWith("portal_")
 
+  private fun magisSearchItems(query: String, page: Int, payload: JSONObject?): JSONArray? =
+    if (!isEnabled(payload, "magis")) null else try {
+      MagisConnector.search(query, page).optJSONArray("items")
+    } catch (_: Throwable) { null }
+
+  /** Búsqueda en la fuente Xtream activa (películas y series). */
+  private fun xtreamSearchItems(payload: JSONObject): JSONArray {
+    var items = JSONArray()
+    for (s in activeXtream()) {
+      val sid = s.optString("id")
+      val sname = s.optString("name", "Xtream").ifEmpty { "Xtream" }
+      for (k in listOf("vod", "series")) {
+        try {
+          val res = XtreamConnector.catalog(xtReqs(s, k, payload, 30))
+          val arr = res.optJSONArray("items") ?: continue
+          val cards = JSONArray()
+          for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { cards.put(xtCard(it, sid, sname, k, false)) }
+          items = mergeItems(items, cards)
+        } catch (_: Throwable) {}
+      }
+    }
+    return items
+  }
+
+  /** Búsqueda en la fuente API/JSON activa. */
+  private fun apiSearchItems(query: String): JSONArray {
+    var items = JSONArray()
+    for (s in activeApi()) {
+      val sid = s.optString("id")
+      val sname = s.optString("name", "API").ifEmpty { "API" }
+      try {
+        val raw = apiRawItems(s) ?: continue
+        val cards = JSONArray()
+        for (i in 0 until raw.length()) {
+          val card = raw.optJSONObject(i)?.let { apiCard(it, sid, sname, i) } ?: continue
+          if (card.optString("_search").contains(query.trim().lowercase())) cards.put(card)
+        }
+        items = mergeItems(items, cards)
+      } catch (_: Throwable) {}
+    }
+    return items
+  }
+
+  /**
+   * Conectores secundarios de la búsqueda (empaquetado, MovieZone, Xtream, API
+   * y addons) en paralelo. Si alguno tarda más que el presupuesto se devuelve
+   * lo que ya respondió, sin bloquear la búsqueda.
+   */
+  private fun searchExtrasParallel(payload: JSONObject, query: String): JSONArray {
+    val tasks = ArrayList<() -> JSONArray?>()
+    if (isEnabled(payload, "bundled")) tasks += {
+      try { BundledCatalogConnector.search(query) } catch (_: Throwable) { null }
+    }
+    if (isEnabled(payload, "moviezone")) tasks += {
+      try { MovieZoneConnector.search(payload).optJSONArray("items") } catch (_: Throwable) { null }
+    }
+    if (isEnabled(payload, "xtream")) tasks += { xtreamSearchItems(payload) }
+    if (isEnabled(payload, "api")) tasks += { apiSearchItems(query) }
+    if (isEnabled(payload, "addon")) tasks += {
+      try { AddonConnector.searchItems(query) } catch (_: Throwable) { null }
+    }
+    if (tasks.isEmpty()) return JSONArray()
+    var out = JSONArray()
+    val pool = Executors.newFixedThreadPool(minOf(tasks.size, 5)) { r ->
+      Thread(r, "novatv-search").apply { isDaemon = true }
+    }
+    try {
+      val futures = tasks.map { task -> pool.submit(Callable { task() }) }
+      val deadline = System.currentTimeMillis() + SEARCH_EXTRAS_BUDGET_MS
+      for (f in futures) {
+        val left = deadline - System.currentTimeMillis()
+        val res = try {
+          if (left <= 0) null else f.get(left, TimeUnit.MILLISECONDS)
+        } catch (_: Throwable) { null }
+        out = mergeItems(out, res)
+      }
+    } finally {
+      pool.shutdownNow()
+    }
+    return out
+  }
+
   fun call(method: String, payload: JSONObject): JSONObject {
     val out = when (method) {
       "ping" -> JSONObject().put("ok", true).put("app", "NovaTV").put("version", "1.0.0").put("platform", "Android TV")
@@ -510,44 +597,25 @@ object ConnectorHub {
       "search" -> {
         val query = payload.optString("query", payload.optString("value", ""))
         val page = payload.optInt("pageNum", payload.optInt("page", 1))
-        val magis = if (!isEnabled(payload, "magis")) null else try { MagisConnector.search(query, page).optJSONArray("items") } catch (_: Throwable) { null }
-        val bundled = if (!isEnabled(payload, "bundled")) null else try { BundledCatalogConnector.search(query) } catch (_: Throwable) { null }
-        val moviezone = if (!isEnabled(payload, "moviezone")) null else try { MovieZoneConnector.search(payload).optJSONArray("items") } catch (_: Throwable) { null }
-        var items = mergeItems(magis, bundled, moviezone)
-        // Búsqueda en la fuente Xtream activa (películas y series).
-        if (isEnabled(payload, "xtream")) for (s in activeXtream()) {
-          val sid = s.optString("id")
-          val sname = s.optString("name", "Xtream").ifEmpty { "Xtream" }
-          for (k in listOf("vod", "series")) {
-            try {
-              val res = XtreamConnector.catalog(xtReqs(s, k, payload, 30))
-              val arr = res.optJSONArray("items") ?: continue
-              val cards = JSONArray()
-              for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { cards.put(xtCard(it, sid, sname, k, false)) }
-              items = mergeItems(items, cards)
-            } catch (_: Throwable) {}
-          }
-        }
-        // Búsqueda en la fuente API/JSON activa.
-        if (isEnabled(payload, "api")) for (s in activeApi()) {
-          val sid = s.optString("id")
-          val sname = s.optString("name", "API").ifEmpty { "API" }
-          try {
-            val raw = apiRawItems(s) ?: continue
-            val cards = JSONArray()
-            for (i in 0 until raw.length()) {
-              val card = raw.optJSONObject(i)?.let { apiCard(it, sid, sname, i) } ?: continue
-              if (card.optString("_search").contains(query.trim().lowercase())) cards.put(card)
-            }
-            items = mergeItems(items, cards)
-          } catch (_: Throwable) {}
-        }
-        // Búsqueda en catálogos de addons ya cargados.
-        if (isEnabled(payload, "addon")) try { items = mergeItems(items, AddonConnector.searchItems(query)) } catch (_: Throwable) {}
+        val magis = magisSearchItems(query, page, payload)
+        // El resto de conectores se consulta en paralelo y con un presupuesto
+        // común: antes se encadenaban y la respuesta quedaba retenida por el
+        // más lento (MovieZone, Xtream, Archive...). Magis ya viene de la caché
+        // de la búsqueda rápida.
+        val extras = searchExtrasParallel(payload, query)
+        var items = mergeItems(magis, extras)
         if (items.length() < 5 && isEnabled(payload, "archive")) {
           try { items = mergeItems(items, ArchiveConnector.search(payload).optJSONArray("items")) } catch (_: Throwable) {}
         }
         JSONObject().put("ok", true).put("items", items)
+      }
+
+      // Búsqueda rápida solo en Magis: la búsqueda unificada la usa para pintar
+      // resultados sin esperar al resto de conectores NovaTV.
+      "searchMagis" -> {
+        val query = payload.optString("query", payload.optString("value", ""))
+        val page = payload.optInt("pageNum", payload.optInt("page", 1))
+        JSONObject().put("ok", true).put("items", magisSearchItems(query, page, payload) ?: JSONArray())
       }
 
       // ------------------------------------------------------------------ Detalle
