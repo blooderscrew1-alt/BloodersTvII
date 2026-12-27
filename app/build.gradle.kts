@@ -41,8 +41,8 @@ android {
     // TV-box installers reject manifest/API combinations they do not know.
     minSdk = 24
     targetSdk = 36
-    versionCode = 136
-    versionName = "3.33"
+    versionCode = 137
+    versionName = "3.34"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -187,6 +187,14 @@ dependencies {
   androidTestImplementation(libs.androidx.runner)
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
+}
+
+tasks.withType<Test>().configureEach {
+  // All unit tests share one JVM by default. Robolectric + Compose UI tests
+  // leave per-classloader residue behind (a Compose test after the MainActivity
+  // smoke test could never reach "idle": some static kept scheduling frames),
+  // so each test class gets its own JVM to stay order-independent.
+  forkEvery = 1
 }
 
 

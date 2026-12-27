@@ -1,8 +1,8 @@
 {
-  "versionCode": 136,
-  "versionName": "3.33",
-  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.33.apk",
-  "sha256": "835d67325f75e1f61a5c0587f7f277323203483350a129e9d9f9c85918b29421",
-  "sizeBytes": 12886978,
-  "notes": "Teclado del sistema solo al pulsar un cuadro de texto: al mover el foco con el mando por un campo ya no se abre el teclado; se abre al pulsar OK/Enter o tocar el campo (busqueda, PIN, ajustes, listas, NovaTV...)."
+  "versionCode": 137,
+  "versionName": "3.34",
+  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.34.apk",
+  "sha256": "1e0009fca63fb81ede11367d09373b8775e068db4be1b0de56566159c5110375",
+  "sizeBytes": 12903290,
+  "notes": "Busqueda unificada: una sola ficha por pelicula/serie con todas las fuentes de video (poster a pantalla completa y cuadros de fuente abajo, orden de Ajustes). TukiPlay reproduce con el reproductor nativo. Ajustes contraibles (contraidos por defecto). Menos CPU/IO: historial y sincronizacion del launcher optimizados."
 }
