@@ -1,8 +1,8 @@
 {
-  "versionCode": 138,
-  "versionName": "3.35",
-  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.35.apk",
-  "sha256": "200937c2f5313d0624d2138c4756ab8d2a800c6ef8bbc348bd9f484e33a0b283",
-  "sizeBytes": 12903290,
-  "notes": "Busqueda unificada: al elegir una fuente, las peliculas se reproducen directamente (sin ficha intermedia) y las series muestran su lista de temporadas/episodios con etiqueta VISTO. Reproductor nativo: corregidas las pausas cada pocos segundos (buffer prioriza tiempo sobre tamano). TukiPlay: cabeceras del reproductor sin distinguir mayusculas."
+  "versionCode": 139,
+  "versionName": "3.36",
+  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.36.apk",
+  "sha256": "ecbfc799fd55ae3f490998a52a8858a5c0d79b98a359a63dd88f62e0acfe41cd",
+  "sizeBytes": 12903326,
+  "notes": "Magis mas rapido: la busqueda unificada lanza todas las fuentes a la vez, muestra primero los resultados de Magis y consulta el resto de conectores NovaTV en paralelo. Semillas de Magis guardadas en disco y precargadas al abrir la app, hosts alternativos en paralelo y cache de busquedas. Portadas: timeouts cortos para hosts caidos, inicial visible al instante y precarga de las primeras portadas."
 }
