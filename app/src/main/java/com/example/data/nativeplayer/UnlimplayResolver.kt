@@ -36,7 +36,9 @@ object UnlimplayResolver {
         val referer: String,
         val userAgent: String,
         val label: String = "",
-        val is4k: Boolean = false
+        val is4k: Boolean = false,
+        val serverId: String = "",
+        val serverName: String = ""
     )
 
     private const val REFERER = "https://unlimplay.com/"
@@ -77,7 +79,9 @@ object UnlimplayResolver {
         val baseScore: Int,
         val stream: NativeStream,
         val quality: ProbeQuality,
-        val originalUrl: String
+        val originalUrl: String,
+        val serverId: String,
+        val serverName: String
     )
 
     fun supports(url: String): Boolean {
@@ -115,7 +119,9 @@ object UnlimplayResolver {
                     candidates += RankedCandidate(
                         languageRank = languageRank(language),
                         baseScore = score(language, server, url),
-                        url = url
+                        url = url,
+                        serverId = serverId(language, server),
+                        serverName = serverName(language, server)
                     )
                 }
             }
@@ -147,10 +153,14 @@ object UnlimplayResolver {
                                 } else {
                                     NativeHlsResolver.LABEL_DIRECT
                                 },
-                                is4k = q.is4k || FourKGate.labelIndicates4k(candidate.url)
+                                is4k = q.is4k || FourKGate.labelIndicates4k(candidate.url),
+                                serverId = candidate.serverId,
+                                serverName = candidate.serverName
                             ),
                             quality = q,
-                            originalUrl = candidate.url
+                            originalUrl = candidate.url,
+                            serverId = candidate.serverId,
+                            serverName = candidate.serverName
                         )
                     }
                 }
@@ -175,14 +185,18 @@ object UnlimplayResolver {
                                 REFERER,
                                 MOBILE_UA,
                                 NativeHlsResolver.LABEL_QUALITY,
-                                is4k = item.quality.is4k
+                                is4k = item.quality.is4k,
+                                serverId = item.serverId,
+                                serverName = item.serverName
                             )
                         } + NativeStream(
                             item.originalUrl,
                             REFERER,
                             MOBILE_UA,
                             NativeHlsResolver.LABEL_MASTER,
-                            is4k = item.quality.is4k
+                            is4k = item.quality.is4k,
+                            serverId = item.serverId,
+                            serverName = item.serverName
                         )
                     } else {
                         listOf(item.stream)
@@ -208,7 +222,9 @@ object UnlimplayResolver {
                             MOBILE_UA,
                             NativeHlsResolver.LABEL_QUALITY,
                             is4k = PlaybackTuning.is4kVideo(variant.width, variant.height) ||
-                                offers4k
+                                offers4k,
+                            serverId = INLINE_SERVER_ID,
+                            serverName = INLINE_SERVER_NAME
                         )
                     }
                     resolved += NativeStream(
@@ -216,7 +232,9 @@ object UnlimplayResolver {
                         REFERER,
                         MOBILE_UA,
                         NativeHlsResolver.LABEL_MASTER,
-                        is4k = offers4k
+                        is4k = offers4k,
+                        serverId = INLINE_SERVER_ID,
+                        serverName = INLINE_SERVER_NAME
                     )
                 } else {
                     resolved += NativeStream(
@@ -224,7 +242,9 @@ object UnlimplayResolver {
                         REFERER,
                         MOBILE_UA,
                         NativeHlsResolver.LABEL_DIRECT,
-                        is4k = offers4k
+                        is4k = offers4k,
+                        serverId = INLINE_SERVER_ID,
+                        serverName = INLINE_SERVER_NAME
                     )
                 }
             }
@@ -240,8 +260,39 @@ object UnlimplayResolver {
     private data class RankedCandidate(
         val languageRank: Int,
         val baseScore: Int,
-        val url: String
+        val url: String,
+        val serverId: String,
+        val serverName: String
     )
+
+    private const val INLINE_SERVER_ID = "unlimplay:inline"
+    private const val INLINE_SERVER_NAME = "Unlimplay"
+
+    /** Stable id grouping every quality/link of the same Unlimplay server. */
+    internal fun serverId(language: String, server: String): String =
+        "unlimplay:${language.trim().lowercase(Locale.ROOT)}:${server.trim().lowercase(Locale.ROOT)}"
+
+    /** Readable "Idioma · Servidor" label for the native player selector. */
+    internal fun serverName(language: String, server: String): String {
+        val lang = languageLabel(language)
+        val name = server.trim().ifBlank { "Servidor" }
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+        return if (lang.isBlank()) name else "$lang · $name"
+    }
+
+    private fun languageLabel(language: String): String {
+        val lang = language.trim().lowercase(Locale.ROOT)
+        return when {
+            lang.contains("lat") -> "Latino"
+            lang.contains("espa") || lang == "es" -> "Español"
+            lang.contains("subt") -> "Subtitulado"
+            lang.contains("ing") || lang == "en" -> "Inglés"
+            lang.isBlank() -> ""
+            else -> language.trim().replaceFirstChar {
+                if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString()
+            }
+        }
+    }
 
     private fun languageRank(language: String): Int {
         val lang = language.lowercase(Locale.ROOT)

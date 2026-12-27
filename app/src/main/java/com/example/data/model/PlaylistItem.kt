@@ -16,7 +16,9 @@ enum class ItemType {
  */
 data class StreamCandidate(
     val url: String,
-    val headers: Map<String, String> = emptyMap()
+    val headers: Map<String, String> = emptyMap(),
+    /** Optional readable server name shown by the in-app server selector. */
+    val label: String = ""
 )
 
 data class PlaylistItem(

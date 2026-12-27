@@ -636,7 +636,15 @@ class PlayerWebActivity : ComponentActivity() {
                     loadProgress = 5
                     val native = UnlimplayResolver.resolveCandidates(startUrl, videoLimits)
                         .map {
-                            NativeStreamCandidate(it.url, it.referer, it.userAgent, it.label, it.is4k)
+                            NativeStreamCandidate(
+                                it.url,
+                                it.referer,
+                                it.userAgent,
+                                it.label,
+                                it.is4k,
+                                serverId = it.serverId,
+                                serverName = it.serverName
+                            )
                         }
                     if (!isFinishing && !isDestroyed) {
                         if (native.isNotEmpty()) {
@@ -736,7 +744,17 @@ class PlayerWebActivity : ComponentActivity() {
             UnlimplayResolver.resolveCandidates(
                 unlimUrl,
                 PlaybackTuning.nativePlayerLimits(applicationContext)
-            ).map { NativeStreamCandidate(it.url, it.referer, it.userAgent, it.label, it.is4k) }
+            ).map {
+                NativeStreamCandidate(
+                    it.url,
+                    it.referer,
+                    it.userAgent,
+                    it.label,
+                    it.is4k,
+                    serverId = it.serverId,
+                    serverName = it.serverName
+                )
+            }
         }
     }
 

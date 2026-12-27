@@ -3,11 +3,15 @@ package com.example.data.nativeplayer
 import com.example.data.network.HttpClients
 import com.example.data.player.FourKGate
 import com.example.data.player.PlaybackTuning
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -104,13 +108,15 @@ object NativeHlsResolver {
                     .toMap()
             }
             val candidates = mutableListOf<NativeStreamCandidate>()
-            for (raw in cleaned) {
+            for ((rawIndex, raw) in cleaned.withIndex()) {
                 // Offer every rendition of the master from highest to lowest,
                 // then the master itself as last resort. The player starts at
                 // the maximum quality, but can step down quickly if the device
                 // or connection cannot sustain it instead of looping forever.
                 val ladder = ladders[raw]
                 val playable = ladder?.playableVariants.orEmpty()
+                val serverId = "stream:$rawIndex:$raw"
+                val serverName = streamServerName(raw, rawIndex, cleaned.size)
                 if (playable.isNotEmpty()) {
                     for (variant in playable) {
                         candidates += NativeStreamCandidate(
@@ -119,18 +125,24 @@ object NativeHlsResolver {
                             UA,
                             LABEL_QUALITY,
                             is4k = PlaybackTuning.is4kVideo(variant.width, variant.height) ||
-                                FourKGate.labelIndicates4k(variant.url) || payloadIs4k
+                                FourKGate.labelIndicates4k(variant.url) || payloadIs4k,
+                            serverId = serverId,
+                            serverName = serverName
                         )
                     }
                     candidates += NativeStreamCandidate(
                         raw, referer, UA, LABEL_MASTER,
-                        is4k = ladder?.offers4k == true || payloadIs4k
+                        is4k = ladder?.offers4k == true || payloadIs4k,
+                        serverId = serverId,
+                        serverName = serverName
                     )
                 } else {
                     candidates += NativeStreamCandidate(
                         raw, referer, UA, LABEL_DIRECT,
                         is4k = ladder?.offers4k == true || payloadIs4k ||
-                            FourKGate.labelIndicates4k(raw)
+                            FourKGate.labelIndicates4k(raw),
+                        serverId = serverId,
+                        serverName = serverName
                     )
                 }
             }
@@ -182,9 +194,11 @@ object NativeHlsResolver {
                     .toMap()
             }
             val candidates = mutableListOf<NativeStreamCandidate>()
-            for (raw in cleaned) {
+            for ((rawIndex, raw) in cleaned.withIndex()) {
                 val ladder = ladders[raw]
                 val playable = ladder?.playableVariants.orEmpty()
+                val serverId = "stream:$rawIndex:$raw"
+                val serverName = streamServerName(raw, rawIndex, cleaned.size)
                 if (playable.isNotEmpty()) {
                     for (variant in playable) {
                         candidates += NativeStreamCandidate(
@@ -193,18 +207,24 @@ object NativeHlsResolver {
                             UA,
                             LABEL_QUALITY,
                             is4k = PlaybackTuning.is4kVideo(variant.width, variant.height) ||
-                                FourKGate.labelIndicates4k(variant.url) || payloadIs4k
+                                FourKGate.labelIndicates4k(variant.url) || payloadIs4k,
+                            serverId = serverId,
+                            serverName = serverName
                         )
                     }
                     candidates += NativeStreamCandidate(
                         raw, referer, UA, LABEL_MASTER,
-                        is4k = ladder?.offers4k == true || payloadIs4k
+                        is4k = ladder?.offers4k == true || payloadIs4k,
+                        serverId = serverId,
+                        serverName = serverName
                     )
                 } else {
                     candidates += NativeStreamCandidate(
                         raw, referer, UA, LABEL_DIRECT,
                         is4k = ladder?.offers4k == true || payloadIs4k ||
-                            FourKGate.labelIndicates4k(raw)
+                            FourKGate.labelIndicates4k(raw),
+                        serverId = serverId,
+                        serverName = serverName
                     )
                 }
             }
@@ -422,7 +442,88 @@ object NativeHlsResolver {
      * Every resulting URL becomes a candidate with its own headers/cookie so
      * ExoPlayer can play it natively and fail over to the next one.
      */
-    private fun tukiCandidates(
+    /**
+     * One server listed in TukiPlay's PELIX_CONFIG (`langs -> <idioma> ->
+     * servers[]`). The native player uses [displayName] in its server selector.
+     */
+    internal data class TukiServerEntry(
+        val languageKey: String,
+        val languageLabel: String,
+        val name: String,
+        val json: JSONObject,
+        val isVimeos: Boolean,
+        val score: Long
+    ) {
+        val id: String get() = "tuki:${languageKey.lowercase()}:$name"
+        val displayName: String
+            get() = if (languageLabel.isBlank()) name else "$languageLabel · $name"
+    }
+
+    private const val MAX_TUKI_SERVERS = 5
+    /** Extra wait after the preferred server answered for its alternatives. */
+    private const val TUKI_EXTRA_SERVERS_GRACE_MS = 1_500L
+
+    /** Readable server name for generic resolvers (Vimeus, TMDB embeds...). */
+    private fun streamServerName(raw: String, index: Int, total: Int): String {
+        val host = hostOf(raw).ifBlank { "Servidor ${index + 1}" }
+        return if (total <= 1) host else "Opción ${index + 1} · $host"
+    }
+
+    /**
+     * Every TukiPlay server offered by the embed page, in playback priority
+     * order: Latino/ES first, non-Vimeos live servers before Vimeos mirrors and
+     * the most popular/picked server first inside each group. The first entry
+     * is the same server the old pickTukiServer() chose, so startup playback
+     * does not change.
+     */
+    internal fun tukiServerEntries(config: JSONObject): List<TukiServerEntry> {
+        val langs = config.optJSONObject("langs") ?: return emptyList()
+        val langKeys = mutableListOf<String>()
+        val allKeys = langs.keys()
+        while (allKeys.hasNext()) langKeys.add(allKeys.next())
+        val orderedLangs = langKeys.sortedBy { if (it.isLatinoKey()) 0 else 1 }
+        val entries = mutableListOf<TukiServerEntry>()
+        for (langKey in orderedLangs) {
+            val lang = langs.optJSONObject(langKey) ?: continue
+            val servers = lang.optJSONArray("servers") ?: continue
+            for (i in 0 until servers.length()) {
+                val server = servers.optJSONObject(i) ?: continue
+                if (server.optString("link").isBlank() && server.optString("play").isBlank()) continue
+                val rawName = server.optString("server").trim().ifBlank { "Servidor ${i + 1}" }
+                val score = server.optLong("popular", 0L) + server.optLong("picks", 0L) * 1_000_000L
+                entries += TukiServerEntry(
+                    languageKey = langKey,
+                    languageLabel = tukiLanguageLabel(langKey),
+                    name = rawName,
+                    json = server,
+                    isVimeos = rawName.contains("vimeos", ignoreCase = true),
+                    score = score
+                )
+            }
+        }
+        return entries.sortedWith(
+            compareBy<TukiServerEntry> { if (it.languageKey.isLatinoKey()) 0 else 1 }
+                .thenBy { if (it.isVimeos) 1 else 0 }
+                .thenByDescending { it.score }
+        )
+    }
+
+    private fun tukiLanguageLabel(key: String): String {
+        val k = key.trim().lowercase()
+        return when {
+            k.startsWith("lat") -> "Latino"
+            k.contains("espa") || k == "es" || k == "esp" || k == "esmx" || k == "es-mx" || k == "mx" ->
+                "Español"
+            k.startsWith("sub") -> "Subtitulado"
+            k.startsWith("ing") || k == "en" -> "Inglés"
+            k.isBlank() -> ""
+            else -> key.trim().replaceFirstChar {
+                if (it.isLowerCase()) it.titlecase(java.util.Locale.ROOT) else it.toString()
+            }
+        }
+    }
+
+    private suspend fun tukiCandidates(
         html: String,
         pageUrl: String,
         limits: PlaybackTuning.VideoLimits?,
@@ -439,10 +540,98 @@ object NativeHlsResolver {
         } else {
             origin
         }
-        return resolveTukiLinks(html, pageUrl, limits, safeReferer)
-            .filter { it.url.startsWith("http", true) }
-            .distinctBy { it.url }
-            .map { link ->
+        val text = normalizeText(html)
+        val config = PELIX_CONFIG.find(text)?.groupValues?.getOrNull(1)
+            ?.let { runCatching { JSONObject(it) }.getOrNull() }
+        val entries = config?.let { tukiServerEntries(it) }.orEmpty()
+        val linksWithServers = mutableListOf<Pair<ResolvedLink, TukiServerEntry?>>()
+
+        if (config != null && entries.isNotEmpty()) {
+            val picked = entries.take(MAX_TUKI_SERVERS)
+            // Preferred server (the old pickTukiServer pick) drives startup;
+            // the other TukiPlay servers resolve at the same time and get a
+            // short grace window so a slow mirror cannot delay playback. A
+            // separate scope keeps a blocked HTTP call from holding the launch.
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val jobs = picked.map { entry ->
+                    scope.async {
+                        val links = runCatching {
+                            resolveTukiServerLinks(
+                                html = html,
+                                text = text,
+                                config = config,
+                                server = entry.json,
+                                pageUrl = pageUrl,
+                                limits = limits,
+                                fallbackReferer = safeReferer,
+                                tryModern = true,
+                                allowFallback = false
+                            )
+                        }.getOrDefault(emptyList())
+                        entry to links
+                    }
+                }
+                val preferred = jobs.first().await()
+                val others = if (jobs.size > 1) {
+                    withTimeoutOrNull(TUKI_EXTRA_SERVERS_GRACE_MS) {
+                        jobs.drop(1).awaitAll()
+                    }.orEmpty()
+                } else {
+                    emptyList()
+                }
+                for ((entry, links) in listOf(preferred) + others) {
+                    for (link in links) linksWithServers += link to entry
+                }
+                jobs.forEach { it.cancel() }
+            } finally {
+                scope.cancel()
+            }
+            if (linksWithServers.isEmpty()) {
+                // The modern flow failed for every server: fall back once to
+                // generic extraction / legacy play pages.
+                val fallback = runCatching {
+                    resolveTukiServerLinks(
+                        html = html,
+                        text = text,
+                        config = config,
+                        server = picked.first().json,
+                        pageUrl = pageUrl,
+                        limits = limits,
+                        fallbackReferer = safeReferer,
+                        tryModern = false,
+                        allowFallback = true
+                    )
+                }.getOrDefault(emptyList())
+                linksWithServers += fallback.map { it to null }
+            }
+        } else {
+            val fallback = runCatching {
+                resolveTukiServerLinks(
+                    html = html,
+                    text = text,
+                    config = config,
+                    server = null,
+                    pageUrl = pageUrl,
+                    limits = limits,
+                    fallbackReferer = safeReferer,
+                    tryModern = true,
+                    allowFallback = true
+                )
+            }.getOrDefault(emptyList())
+            linksWithServers += fallback.map { it to null }
+        }
+
+        return linksWithServers
+            .filter { (link, _) -> link.url.startsWith("http", true) }
+            .distinctBy { (link, _) -> link.url }
+            .mapIndexed { index, (link, entry) ->
+                val host = hostOf(link.url)
+                val serverId = entry?.id ?: "tuki:link:$index:$host"
+                val serverName = entry?.displayName ?: buildString {
+                    append("Opción ${index + 1}")
+                    if (host.isNotBlank()) append(" · ").append(host)
+                }
                 NativeStreamCandidate(
                     url = link.url,
                     referer = link.referer.ifBlank { safeReferer },
@@ -450,38 +639,37 @@ object NativeHlsResolver {
                     label = LABEL_DIRECT,
                     is4k = payloadIs4k || FourKGate.labelIndicates4k(link.url),
                     cookie = link.cookie,
-                    exactHeaders = true
+                    exactHeaders = true,
+                    serverId = serverId,
+                    serverName = serverName
                 )
             }
     }
 
-    private fun resolveTukiLinks(
+    private suspend fun resolveTukiServerLinks(
         html: String,
+        text: String,
+        config: JSONObject?,
+        server: JSONObject?,
         pageUrl: String,
         limits: PlaybackTuning.VideoLimits?,
-        fallbackReferer: String
+        fallbackReferer: String,
+        tryModern: Boolean,
+        allowFallback: Boolean
     ): List<ResolvedLink> {
-        val text = normalizeText(html)
-        val configJson = PELIX_CONFIG.find(text)?.groupValues?.getOrNull(1)
-        val config = configJson?.let { runCatching { JSONObject(it) }.getOrNull() }
-
         // NOTE: the PELIX_CONFIG embeds the raw CDN master of the picked server
         // (stream_url / live). Extracting that URL with a generic regex used to
         // short-circuit the whole flow and hand ExoPlayer a link without the
         // Referer/Origin the CDN requires, so TukiPlay never played. The site's
         // own flow must run first and the generic extraction stays as the last
         // resort only.
-        if (config != null) {
+        if (tryModern && config != null) {
             val token = config.optJSONObject("token")
             val base = runCatching {
-                URI(pageUrl).let {
-                    "${it.scheme}://${it.host}"
-                }
+                URI(pageUrl).let { "${it.scheme}://${it.host}" }
             }.getOrDefault("https://tukiplay.com")
             val originReferer = base + "/"
-            val picked = runCatching {
-                pickTukiServer(config.optJSONObject("langs") ?: JSONObject())
-            }.getOrNull()
+            val picked = server
             val extraDirect = listOfNotNull(
                 picked?.optString("stream_url")?.trim()?.takeIf { it.startsWith("http", true) },
                 picked?.optString("live")?.trim()?.takeIf { it.contains(".m3u8", true) }
@@ -490,7 +678,7 @@ object NativeHlsResolver {
             // 1. The real flow of the site: token + server link -> POST
             //    /edge-data (sets PHPSESSID) -> clean-player page (fresh src /
             //    cleanUrl and the headers required by the CDN).
-            val edgeResult = resolveTukiEdgeData(config, token, base)
+            val edgeResult = resolveTukiEdgeData(config, token, base, picked)
             if (edgeResult != null) {
                 val (edge, session) = edgeResult
                 val cleanPage = edge.optString("url").trim()
@@ -524,6 +712,7 @@ object NativeHlsResolver {
                 if (links.isNotEmpty()) return links
             }
         }
+        if (!allowFallback) return emptyList()
 
         // 3. Last resort: a plain m3u8 in the payload or the legacy play pages.
         extractBestVariantFromText(text, pageUrl, limits)?.let {
@@ -538,16 +727,15 @@ object NativeHlsResolver {
     private fun resolveTukiEdgeData(
         config: JSONObject,
         token: JSONObject?,
-        base: String
+        base: String,
+        pick: JSONObject?
     ): Pair<JSONObject, TukiSession>? {
         val validtime = token?.optString("validtime").orEmpty()
         val tokenValue = token?.optString("token").orEmpty()
         if (validtime.isBlank() || tokenValue.isBlank()) return null
         val edgePath = config.optString("edge").ifBlank { "/edge-data" }
 
-        val langs = config.optJSONObject("langs") ?: return null
-        val pick = pickTukiServer(langs) ?: return null
-        val link = pick.optString("link").trim()
+        val link = pick?.optString("link").orEmpty().trim()
         if (link.isBlank()) return null
 
         return postEdge(base + edgePath, link, validtime, tokenValue)
@@ -643,48 +831,10 @@ object NativeHlsResolver {
         return runCatching { JSONObject(decoded) }.getOrNull()
     }
 
-    /**
-     * Chooses the server PelixPlay would: prefer Latino/ES and the most
-     * popular live servers; Vimeos is a last resort because even the site
-     * only uses it when nothing else loads.
-     */
-    private fun pickTukiServer(langs: JSONObject): JSONObject? {
-        val codes = mutableListOf<String>()
-        val all = langs.keys()
-        while (all.hasNext()) codes.add(all.next())
-        val ordered = codes.sortedBy { if (it.isLatinoKey()) 0 else 1 }
-
-        tailrec fun tryLang(rest: List<String>): JSONObject? {
-            if (rest.isEmpty()) return null
-            val lang = langs.optJSONObject(rest.first()) ?: return tryLang(rest.drop(1))
-            val server = bestTukiServer(lang)
-            if (server != null) return server
-            return tryLang(rest.drop(1))
-        }
-        return tryLang(ordered)
-    }
-
     private fun String.isLatinoKey(): Boolean {
-        val k = lowercase()
+        val k = trim().lowercase()
         return k == "latino" || k == "lat" || k == "esmx" || k == "es-mx" || k == "mx" ||
             k == "es" || k == "esp" || k == "espanol"
-    }
-
-    private fun bestTukiServer(lang: JSONObject): JSONObject? {
-        val servers = lang.optJSONArray("servers") ?: return null
-        val live = mutableListOf<Pair<Long, JSONObject>>()
-        val ready = mutableListOf<Pair<Long, JSONObject>>()
-        for (index in 0 until servers.length()) {
-            val server = servers.optJSONObject(index) ?: continue
-            if (server.optString("link").isBlank()) continue
-            val name = server.optString("server").lowercase()
-            val score = server.optLong("popular", 0L) + server.optLong("picks", 0L) * 1_000_000L
-            val entry = score to server
-            if (name == "vimeos" || name.contains("vimeos")) ready.add(entry)
-            else live.add(entry)
-        }
-        val preferred = if (live.isNotEmpty()) live else ready
-        return preferred.maxWithOrNull(Comparator.comparingLong { it.first })?.second
     }
 
     private fun postEdge(

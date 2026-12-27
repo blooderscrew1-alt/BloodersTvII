@@ -42,8 +42,10 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.example.data.model.VideoFitMode
 import com.example.data.nativeplayer.NativeHlsResolver
+import com.example.data.nativeplayer.NativeServerGroup
 import com.example.data.nativeplayer.NativeStreamCandidate
 import com.example.data.nativeplayer.UnlimplayResolver
+import com.example.data.nativeplayer.groupNativeServers
 import com.example.data.network.HttpClients
 import com.example.data.player.ExternalPlayerManager
 import com.example.data.player.FourKGate
@@ -72,6 +74,8 @@ class NativeHlsActivity : Activity() {
     private var shareDialog: AlertDialog? = null
     // Audio track / video quality selector (same policy as SmartPlayerManager).
     private var tracksDialog: AlertDialog? = null
+    // Server selector: lists the servers/languages the selected source offers.
+    private var serverDialog: AlertDialog? = null
     private var currentTracks: Tracks = Tracks.EMPTY
     private var activeLimits: PlaybackTuning.VideoLimits? = null
     private var videoFitMode = VideoFitMode.AUTO
@@ -317,6 +321,42 @@ class NativeHlsActivity : Activity() {
             ).apply { topMargin = 10; rightMargin = 210 }
         )
         overlayViews += tracksButton
+
+        // Server selector: shows the servers/languages the selected source
+        // offers and lets the user switch to another one keeping the position.
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val serversButton = TextView(this).apply {
+            text = "Servidores"
+            textSize = 14f
+            setTypeface(typeface, Typeface.BOLD)
+            gravity = Gravity.CENTER
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0xCC18232E.toInt())
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            contentDescription = "Elegir otro servidor"
+            isFocusable = true
+            isFocusableInTouchMode = true
+            setOnClickListener { showServerSelectionDialog() }
+            setOnFocusChangeListener { view, focused ->
+                val tv = view as TextView
+                view.setBackgroundColor(
+                    if (focused) 0xFFCCFF00.toInt() else 0xCC18232E.toInt()
+                )
+                tv.setTextColor(if (focused) Color.BLACK else Color.WHITE)
+                view.scaleX = if (focused) 1.08f else 1f
+                view.scaleY = if (focused) 1.08f else 1f
+            }
+        }
+        root.addView(
+            serversButton,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.END
+            ).apply { topMargin = 6; rightMargin = 290 }
+        )
+        overlayViews += serversButton
 
         val label = TextView(this).apply {
             setTextColor(Color.WHITE)
@@ -715,7 +755,9 @@ class NativeHlsActivity : Activity() {
                                     it.referer,
                                     it.userAgent,
                                     it.label,
-                                    it.is4k
+                                    it.is4k,
+                                    serverId = it.serverId,
+                                    serverName = it.serverName
                                 )
                             }
                         else -> NativeHlsResolver.resolveAll(page, limits)
@@ -1032,6 +1074,59 @@ class NativeHlsActivity : Activity() {
         }
     }
 
+    /**
+     * Lists the servers/languages offered by the selected source. Selecting
+     * one restarts playback on that server's best link at the same position;
+     * the other links of that server stay as automatic failover.
+     */
+    private fun showServerSelectionDialog() {
+        if (fourKDialog?.isShowing == true) return
+        serverDialog?.dismiss()
+        val groups = groupNativeServers(candidates)
+        if (groups.isEmpty()) return
+        if (groups.size == 1) {
+            serverDialog = AlertDialog.Builder(this)
+                .setTitle("Servidores")
+                .setMessage("Esta fuente solo ofrece un servidor:\n${groups.first().name}")
+                .setPositiveButton("Cerrar", null)
+                .setOnDismissListener { serverDialog = null }
+                .show()
+            return
+        }
+        val currentGroup = groups.indexOfFirst { candidateIndex in it.candidateIndices }
+            .coerceAtLeast(0)
+        val labels = groups.map { it.name }.toTypedArray()
+        serverDialog = AlertDialog.Builder(this)
+            .setTitle("Servidores")
+            .setSingleChoiceItems(labels, currentGroup) { dialog, which ->
+                dialog.dismiss()
+                selectServerGroup(groups[which])
+            }
+            .setNegativeButton("Cerrar", null)
+            .setOnDismissListener { serverDialog = null }
+            .show()
+    }
+
+    /** Switches playback to [group] keeping the current position. */
+    private fun selectServerGroup(group: NativeServerGroup) {
+        val targetIndex = group.firstIndex
+        if (targetIndex !in candidates.indices) return
+        val position = runCatching { player?.currentPosition }.getOrNull()
+            ?.takeIf { it > 0L } ?: resumePositionMs
+        candidateIndex = targetIndex
+        playbackUrl = candidates[targetIndex].url
+        retryAttempts = 0
+        useAlternateHeaders = false
+        errorLabel?.visibility = View.GONE
+        Toast.makeText(
+            this@NativeHlsActivity,
+            "Cambiando a ${group.name}...",
+            Toast.LENGTH_SHORT
+        ).show()
+        recreatePlayer(position.coerceAtLeast(0L))
+        showOverlay()
+    }
+
     /** Shows the title/buttons overlay and restarts the inactivity timer. */
     private fun showOverlay(autoHide: Boolean = true) {
         overlayHandler.removeCallbacks(hideOverlayRunnable)
@@ -1078,7 +1173,9 @@ class NativeHlsActivity : Activity() {
         if (event.action == KeyEvent.ACTION_DOWN) {
             showOverlay()
         }
-        if (shareDialog?.isShowing == true || tracksDialog?.isShowing == true) {
+        if (shareDialog?.isShowing == true || tracksDialog?.isShowing == true ||
+            serverDialog?.isShowing == true
+        ) {
             return super.dispatchKeyEvent(event)
         }
         // Media buttons arrive through PlayerMediaSession; log them so a
@@ -1223,6 +1320,8 @@ class NativeHlsActivity : Activity() {
             ?: resumePositionMs
         tracksDialog?.dismiss()
         tracksDialog = null
+        serverDialog?.dismiss()
+        serverDialog = null
         playerView?.player = null
         runCatching { player?.release() }
         player = null
@@ -1241,6 +1340,8 @@ class NativeHlsActivity : Activity() {
         fourKDialog = null
         runCatching { tracksDialog?.dismiss() }
         tracksDialog = null
+        runCatching { serverDialog?.dismiss() }
+        serverDialog = null
         runCatching { mediaSession?.release() }
         mediaSession = null
         runCatching { player?.release() }

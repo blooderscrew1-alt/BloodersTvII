@@ -45,6 +45,17 @@ data class FourKPrompt(
     val title: String
 )
 
+/**
+ * One selectable server/link of the current source in the in-app player: the
+ * primary URL plus every mirror/backup handed out by the connector.
+ */
+data class PlayerServerOption(
+    val index: Int,
+    val name: String,
+    val url: String,
+    val isCurrent: Boolean
+)
+
 @OptIn(UnstableApi::class)
 class SmartPlayerManager(private val context: Context) {
 
@@ -137,7 +148,13 @@ class SmartPlayerManager(private val context: Context) {
     private val _streamTitle = MutableStateFlow<String?>(null)
     val streamTitle: StateFlow<String?> = _streamTitle.asStateFlow()
 
+    // Servers of the current source (primary + mirror backups) offered by the
+    // "Servidores" button of the fullscreen player.
+    private val _serverOptions = MutableStateFlow<List<PlayerServerOption>>(emptyList())
+    val serverOptions: StateFlow<List<PlayerServerOption>> = _serverOptions.asStateFlow()
+
     private var currentBufferMode: BufferMode = BufferMode.SMOOTH_LOW_SPEED
+    private var currentPrimaryUrl: String? = null
     private var currentStreamUrl: String? = null
     private var currentStartPositionMs: Long = 0L
     private var currentIsLive: Boolean = false
@@ -530,6 +547,7 @@ class SmartPlayerManager(private val context: Context) {
         pendingPlayback = null
         _fourKPrompt.value = null
 
+        currentPrimaryUrl = url
         currentStreamUrl = url
         currentIsLive = isLive
         currentTitle = title
@@ -540,6 +558,7 @@ class SmartPlayerManager(private val context: Context) {
         currentStartPositionMs = startPositionMs.coerceAtLeast(0L)
         retryAttempts = 0
         useAlternateSource = false
+        publishServerOptions()
         if (!preserveQualityCeiling) {
             forceFullHdTier = false
             currentVideoIs4k = false
@@ -701,6 +720,7 @@ class SmartPlayerManager(private val context: Context) {
             currentHeaders = if (backup.headers.isEmpty()) currentPrimaryHeaders else merged
             currentStreamUrl = backup.url
             _streamUrl.value = backup.url
+            publishServerOptions()
             val played = player.currentPosition
             val duration = player.duration
             val position = if (played > 0L && duration > 0L) {
@@ -810,6 +830,85 @@ class SmartPlayerManager(private val context: Context) {
         _isPlaying.value = false
         _isBuffering.value = false
         _playbackEnded.value = false
+    }
+
+    /** Rebuilds [serverOptions] after the primary/current link changed. */
+    private fun publishServerOptions() {
+        val primary = currentPrimaryUrl
+        if (primary.isNullOrBlank()) {
+            _serverOptions.value = emptyList()
+            return
+        }
+        val current = currentStreamUrl
+        val options = ArrayList<PlayerServerOption>(currentBackups.size + 1)
+        options += PlayerServerOption(
+            index = 0,
+            name = "Principal · ${hostLabel(primary)}",
+            url = primary,
+            isCurrent = current == primary
+        )
+        currentBackups.forEachIndexed { i, backup ->
+            val label = backup.label.ifBlank { "Respaldo ${i + 1} · ${hostLabel(backup.url)}" }
+            options += PlayerServerOption(
+                index = i + 1,
+                name = label,
+                url = backup.url,
+                isCurrent = current == backup.url
+            )
+        }
+        _serverOptions.value = options
+    }
+
+    private fun hostLabel(url: String): String =
+        runCatching { Uri.parse(url).host }.getOrNull()
+            ?.takeIf { it.isNotBlank() }
+            ?: "servidor"
+
+    /**
+     * Switches playback to another server of the current source (0 = primary,
+     * 1..n = backups) at the same position, keeping each mirror's headers.
+     * Automatic failover continues from the next mirror after the picked one.
+     */
+    fun selectServer(index: Int) {
+        val primary = currentPrimaryUrl ?: return
+        val option = _serverOptions.value.firstOrNull { it.index == index } ?: return
+        val exo = exoPlayer
+        val position = runCatching {
+            val played = exo?.currentPosition ?: 0L
+            val duration = exo?.duration ?: 0L
+            if (played > 0L && duration > 0L) {
+                played.coerceAtMost((duration - 1_000L).coerceAtLeast(0L))
+            } else if (played > 0L) {
+                played
+            } else {
+                currentStartPositionMs
+            }
+        }.getOrDefault(currentStartPositionMs).coerceAtLeast(0L)
+
+        if (option.index == 0) {
+            currentStreamUrl = primary
+            currentHeaders = currentPrimaryHeaders
+            currentBackupIndex = 0
+        } else {
+            val backup = currentBackups.getOrNull(option.index - 1) ?: return
+            val merged = LinkedHashMap(currentPrimaryHeaders)
+            for ((key, value) in backup.headers) {
+                if (key.isBlank() || value.isBlank()) continue
+                merged.keys.firstOrNull { it.equals(key, ignoreCase = true) }?.let { merged.remove(it) }
+                merged[key] = value
+            }
+            currentHeaders = if (backup.headers.isEmpty()) currentPrimaryHeaders else merged
+            currentStreamUrl = backup.url
+            currentBackupIndex = option.index
+        }
+        retryAttempts = 0
+        useAlternateSource = false
+        externalLaunchedForUrl = null
+        _errorMessage.value = null
+        _streamUrl.value = currentStreamUrl
+        _isBuffering.value = true
+        publishServerOptions()
+        attachCurrentMedia(position, autoPlay = true)
     }
 
     fun releasePlayer() {

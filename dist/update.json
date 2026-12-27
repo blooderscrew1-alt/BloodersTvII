@@ -1,8 +1,8 @@
 {
-  "versionCode": 139,
-  "versionName": "3.36",
-  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.36.apk",
-  "sha256": "ecbfc799fd55ae3f490998a52a8858a5c0d79b98a359a63dd88f62e0acfe41cd",
-  "sizeBytes": 12903326,
-  "notes": "Magis mas rapido: la busqueda unificada lanza todas las fuentes a la vez, muestra primero los resultados de Magis y consulta el resto de conectores NovaTV en paralelo. Semillas de Magis guardadas en disco y precargadas al abrir la app, hosts alternativos en paralelo y cache de busquedas. Portadas: timeouts cortos para hosts caidos, inicial visible al instante y precarga de las primeras portadas."
+  "versionCode": 140,
+  "versionName": "3.37",
+  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.37.apk",
+  "sha256": "7f83379c649e47c8416b0bce9c4d054844ce47c8a4ee777035c3c2d624efd66c",
+  "sizeBytes": 12919718,
+  "notes": "Boton Servidores en el reproductor nativo y en Magis/NovaTV: muestra todos los servidores que ofrece la fuente seleccionada (idioma y servidor en Unlimplay, servidores de TukiPlay resueltos en paralelo, hosts en genericos/TMDB y espejos backupUrls en Magis/NovaTV) y permite cambiar a otro manteniendo la posicion, con failover automatico por el resto de enlaces del servidor elegido."
 }

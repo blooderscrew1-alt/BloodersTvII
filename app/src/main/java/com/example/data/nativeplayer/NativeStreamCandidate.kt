@@ -32,7 +32,16 @@ data class NativeStreamCandidate(
      * its generic "alternate headers" retry, which would replace them with
      * values the CDN rejects, and moves straight to the next candidate.
      */
-    val exactHeaders: Boolean = false
+    val exactHeaders: Boolean = false,
+    /**
+     * Identifies the provider server/language this link belongs to (for
+     * example one Unlimplay server or one TukiPlay language+server). Every
+     * quality rendition and mirror link of the same server shares the same
+     * id, so the native player can offer them as one selectable server.
+     */
+    val serverId: String = "",
+    /** Human readable name of [serverId] shown in the server selector. */
+    val serverName: String = ""
 ) : Serializable {
     fun isPlayable(): Boolean = url.startsWith("http", ignoreCase = true)
 }

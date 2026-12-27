@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material.icons.filled.AspectRatio
 import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Dns
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FormatListBulleted
@@ -90,6 +91,7 @@ import com.example.data.model.VideoFitMode
 import com.example.data.player.ExternalPlayerManager
 import com.example.data.player.SmartPlayerManager
 import com.example.data.repository.IptvRepository
+import com.example.ui.components.ServerSelectionDialog
 import com.example.ui.components.TrackSelectionDialog
 import com.example.ui.components.VideoFitDialog
 import com.example.ui.components.VideoPlayerView
@@ -121,6 +123,7 @@ fun FullscreenPlayerScreen(
     val videoFitMode by repository.videoFitMode.collectAsState()
     val mp2Audio by playerManager.mp2Audio.collectAsState()
     val trackState by playerManager.tracksState.collectAsState()
+    val serverOptions by playerManager.serverOptions.collectAsState()
     // Position/duration are collected only by the small progress bar below.
     // Collecting them here recomposed the whole player tree every second.
     val playbackEnded by playerManager.playbackEnded.collectAsState()
@@ -131,6 +134,7 @@ fun FullscreenPlayerScreen(
     var showControls by remember { mutableStateOf(true) }
     var showChannelDrawer by remember { mutableStateOf(false) }
     var showTracksDialog by remember { mutableStateOf(false) }
+    var showServersDialog by remember { mutableStateOf(false) }
     var showFitDialog by remember { mutableStateOf(false) }
     var openedExternalFor by remember { mutableStateOf<String?>(null) }
     var showShareDialog by remember { mutableStateOf(false) }
@@ -144,8 +148,8 @@ fun FullscreenPlayerScreen(
 
     val hasCenterRow = !activeItem.isLiveContent
     // Row 0: Back/Share, row 1: seeking/play (VOD only),
-    // last row: list/other app/tracks/fit/close.
-    val rowSizes = if (hasCenterRow) intArrayOf(2, 3, 5) else intArrayOf(2, 5)
+    // last row: list/other app/servers/tracks/fit/close.
+    val rowSizes = if (hasCenterRow) intArrayOf(2, 3, 6) else intArrayOf(2, 6)
     val bottomRow = rowSizes.lastIndex
 
     // Badge of the bottom bar: the current resolution ("1080p", "4K"...) when
@@ -306,9 +310,10 @@ fun FullscreenPlayerScreen(
             selectedRow == bottomRow -> when (selectedCol) {
                 0 -> showChannelDrawer = true
                 1 -> openExternalPlayer()
-                2 -> showTracksDialog = true
-                3 -> showFitDialog = true
-                4 -> onClose()
+                2 -> showServersDialog = true
+                3 -> showTracksDialog = true
+                4 -> showFitDialog = true
+                5 -> onClose()
             }
         }
     }
@@ -420,8 +425,11 @@ fun FullscreenPlayerScreen(
     // the bar bumps controlsInteraction, so navigation never races the timer.
     // The tracks dialog pauses the timer so closing it does not leave the bar
     // hidden and the remote without a target.
-    LaunchedEffect(showControls, showChannelDrawer, showTracksDialog, controlsInteraction) {
-        if (showControls && !showChannelDrawer && !showTracksDialog) {
+    LaunchedEffect(
+        showControls, showChannelDrawer, showTracksDialog, showServersDialog,
+        controlsInteraction
+    ) {
+        if (showControls && !showChannelDrawer && !showTracksDialog && !showServersDialog) {
             delay(6000)
             showControls = false
         }
@@ -430,9 +438,9 @@ fun FullscreenPlayerScreen(
     // The bar is driven by the container itself (index-based selection), so
     // the root keeps the D-pad focus. The drawer and dialogs keep real Compose
     // focus; when the tracks dialog closes the root takes it back.
-    LaunchedEffect(showControls, showChannelDrawer, showTracksDialog) {
+    LaunchedEffect(showControls, showChannelDrawer, showTracksDialog, showServersDialog) {
         when {
-            showTracksDialog -> Unit
+            showTracksDialog || showServersDialog -> Unit
             showChannelDrawer -> {
                 delay(100)
                 runCatching { drawerFocusRequester.requestFocus() }
@@ -473,6 +481,10 @@ fun FullscreenPlayerScreen(
     BackHandler {
         if (showTracksDialog) {
             showTracksDialog = false
+            return@BackHandler
+        }
+        if (showServersDialog) {
+            showServersDialog = false
             return@BackHandler
         }
         if (showShareDialog) {
@@ -899,13 +911,37 @@ fun FullscreenPlayerScreen(
                                 shape = RoundedCornerShape(6.dp)
                             )
 
+                            // Servers offered by the selected source (primary
+                            // plus mirror backups). Opens the server selector.
+                            Text(
+                                text = "Servidores",
+                                color = Color(0xFFC0CAD5),
+                                fontSize = 11.sp,
+                                modifier = Modifier
+                                    .focusProperties { canFocus = false }
+                                    .clickable { showServersDialog = true }
+                                    .padding(end = 4.dp)
+                            )
+
+                            PlayerMenuButton(
+                                icon = Icons.Default.Dns,
+                                description = "Elegir otro servidor",
+                                selected = selectedRow == bottomRow && selectedCol == 2,
+                                primaryColor = primaryColor,
+                                onClick = { showServersDialog = true },
+                                diameter = 36.dp,
+                                iconSize = 18.dp,
+                                shape = RoundedCornerShape(6.dp),
+                                filled = showServersDialog
+                            )
+
                             // Audio track and video quality of the current
                             // stream (only really applies when the source
                             // offers alternatives; the dialog says so when not).
                             PlayerMenuButton(
                                 icon = Icons.Default.Tune,
                                 description = "Pistas de audio y calidad de vídeo",
-                                selected = selectedRow == bottomRow && selectedCol == 2,
+                                selected = selectedRow == bottomRow && selectedCol == 3,
                                 primaryColor = primaryColor,
                                 onClick = { showTracksDialog = true },
                                 diameter = 36.dp,
@@ -919,7 +955,7 @@ fun FullscreenPlayerScreen(
                             PlayerMenuButton(
                                 icon = Icons.Default.AspectRatio,
                                 description = "Sin barras negras: ${videoFitMode.label}",
-                                selected = selectedRow == bottomRow && selectedCol == 3,
+                                selected = selectedRow == bottomRow && selectedCol == 4,
                                 primaryColor = primaryColor,
                                 onClick = { showFitDialog = true },
                                 diameter = 36.dp,
@@ -948,7 +984,7 @@ fun FullscreenPlayerScreen(
                             PlayerMenuButton(
                                 icon = Icons.Default.PictureInPicture,
                                 description = "Cerrar pantalla completa",
-                                selected = selectedRow == bottomRow && selectedCol == 4,
+                                selected = selectedRow == bottomRow && selectedCol == 5,
                                 primaryColor = primaryColor,
                                 onClick = onClose,
                                 diameter = 36.dp,
@@ -976,6 +1012,18 @@ fun FullscreenPlayerScreen(
                 onSelectAudio = { playerManager.selectAudioTrack(it) },
                 onSelectVideo = { playerManager.selectVideoTrack(it) },
                 onDismiss = { showTracksDialog = false }
+            )
+        }
+
+        if (showServersDialog) {
+            ServerSelectionDialog(
+                options = serverOptions,
+                primaryColor = primaryColor,
+                onSelect = { index ->
+                    showServersDialog = false
+                    playerManager.selectServer(index)
+                },
+                onDismiss = { showServersDialog = false }
             )
         }
 
