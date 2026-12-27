@@ -78,8 +78,10 @@ fun unifiedSourceColor(source: UnifiedSource): Color = when (source.kind) {
  * título ocupa toda la pantalla y, en la parte inferior, solo aparecen las
  * fuentes de vídeo que lo tienen, como cuadros de portada con el nombre de la
  * fuente. El orden de las fuentes es el de "Fuentes de video" en Ajustes
- * (favoritas/visibles primero). Al elegir una fuente se abre su ficha de
- * siempre (temporadas/episodios y reproducción).
+ * (favoritas/visibles primero). Al elegir una fuente no hay pantalla de
+ * detalle intermedia: si es una película se reproduce directamente y si es
+ * una serie se muestra la lista de temporadas/episodios de esa fuente (con la
+ * etiqueta VISTO en los episodios ya vistos) para elegir capítulo.
  */
 @Composable
 fun UnifiedSearchDetailScreen(

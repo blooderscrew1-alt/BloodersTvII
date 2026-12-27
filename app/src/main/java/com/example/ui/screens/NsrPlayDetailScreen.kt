@@ -118,7 +118,8 @@ fun NsrPlayDetailScreen(
     repository: NsrPlayRepository,
     primaryColor: Color,
     onPlayed: (NsrMedia) -> Unit = {},
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    unifiedLaunch: Boolean = false
 ) {
     // Results that came from /content/info already bring their servers or
     // seasons. Show them immediately instead of making the user wait for the
@@ -174,7 +175,8 @@ fun NsrPlayDetailScreen(
         item: NsrMedia,
         season: Int? = null,
         episode: Int? = null,
-        label: String = item.title
+        label: String = item.title,
+        onLaunched: (() -> Unit)? = null
     ) {
         if (isResolvingPlayback) return
         isResolvingPlayback = true
@@ -253,11 +255,25 @@ fun NsrPlayDetailScreen(
                     }
                 }
                 context.startActivity(intent)
+                onLaunched?.invoke()
             } catch (_: Throwable) {
                 playbackError = "No se pudo abrir el reproductor de NSRPlay. Inténtalo de nuevo."
             } finally {
                 isResolvingPlayback = false
             }
+        }
+    }
+
+    // From the unified search a movie starts playing as soon as its NSRPlay
+    // player link is resolved (if that fails the error stays on screen).
+    var autoStartedMovie by remember(media.slug, unifiedLaunch) { mutableStateOf(false) }
+    LaunchedEffect(unifiedLaunch, isLoading, detail) {
+        val loaded = detail
+        if (unifiedLaunch && !isLoading && loaded != null &&
+            loaded.type == NsrMediaType.MOVIE && !autoStartedMovie
+        ) {
+            autoStartedMovie = true
+            openNsrPage(loaded, label = loaded.title) { onBack() }
         }
     }
 
@@ -300,6 +316,10 @@ fun NsrPlayDetailScreen(
             )
         } else {
             val info = detail ?: media
+            // Unified search: a series opens straight on its season/episode
+            // list (no poster/synopsis block); movies keep the full screen
+            // because it shows the resolving/error state while auto-starting.
+            val episodesOnly = unifiedLaunch && info.type == NsrMediaType.SERIES
 
             Box(
                 modifier = Modifier.fillMaxSize(),
@@ -338,7 +358,7 @@ fun NsrPlayDetailScreen(
                         )
                     }
                 }
-                item {
+                if (!episodesOnly) item {
                     Row {
                         Box(
                             modifier = Modifier
@@ -407,7 +427,7 @@ fun NsrPlayDetailScreen(
                     }
                 }
 
-                if (info.genres.isNotEmpty()) {
+                if (!episodesOnly && info.genres.isNotEmpty()) {
                     item {
                         Row(
                             modifier = Modifier
@@ -471,7 +491,7 @@ fun NsrPlayDetailScreen(
                     }
                 } else {
                     // SERIES
-                    item {
+                    if (!episodesOnly) item {
                         Text(
                             text = "Temporadas",
                             color = Color.White,
@@ -538,7 +558,8 @@ fun NsrPlayDetailScreen(
                                         item = info,
                                         season = episode.season,
                                         episode = episode.number,
-                                        label = "${info.title} T${episode.season}E${episode.number}"
+                                        label = "${info.title} T${episode.season}E${episode.number}",
+                                        onLaunched = if (unifiedLaunch) ({ onBack() }) else null
                                     )
                                 }
                             )
@@ -546,7 +567,7 @@ fun NsrPlayDetailScreen(
                     }
                 }
 
-                item {
+                if (!episodesOnly) item {
                     Text(
                         text = "Contenido indexado por NSRPlay desde proveedores públicos. BloodersTv no aloja ni distribuye video.",
                         color = Color(0xFF66757F),

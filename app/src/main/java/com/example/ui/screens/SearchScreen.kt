@@ -495,7 +495,8 @@ fun SearchScreen(
             card = card,
             primaryColor = primaryColor,
             onPlay = { item -> onPlayItem(item) },
-            onBack = { selectedNovatv = null }
+            onBack = { selectedNovatv = null },
+            unifiedLaunch = true
         )
         return
     }
@@ -506,7 +507,8 @@ fun SearchScreen(
             repository = nsrRepository,
             primaryColor = primaryColor,
             onPlayed = { repository.markNsrWatched(it) },
-            onBack = { selectedNsr = null }
+            onBack = { selectedNsr = null },
+            unifiedLaunch = true
         )
         return
     }
@@ -517,7 +519,8 @@ fun SearchScreen(
             repository = vimeusRepository,
             primaryColor = primaryColor,
             onPlayed = { repository.markVimeusWatched(it) },
-            onBack = { selectedVimeus = null }
+            onBack = { selectedVimeus = null },
+            unifiedLaunch = true
         )
         return
     }
@@ -528,7 +531,8 @@ fun SearchScreen(
             media = media,
             repository = unlimplayRepository,
             primaryColor = primaryColor,
-            onBack = { selectedEmbed = null }
+            onBack = { selectedEmbed = null },
+            unifiedLaunch = true
         )
         return
     }
@@ -539,13 +543,15 @@ fun SearchScreen(
             repository = unlimplayRepository,
             primaryColor = primaryColor,
             onPlayed = { repository.markUnlimplayWatched(it) },
-            onBack = { selectedUnlimplay = null }
+            onBack = { selectedUnlimplay = null },
+            unifiedLaunch = true
         )
         return
     }
 
     // Unified result menu: full-screen poster + source tiles at the bottom.
-    // Each tile opens that source's own detail screen; coming back from it
+    // Movies start playing right away after picking a source; series show
+    // that source's seasons/episodes list instead. Back from either one
     // (selected* = null) shows this menu again.
     val selectedUnified = selectedUnifiedKey?.let { key ->
         unifiedItems.firstOrNull { it.key == key }

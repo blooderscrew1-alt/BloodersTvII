@@ -446,16 +446,18 @@ class NativeHlsActivity : Activity() {
         val url = playbackUrl ?: return
         resumePositionMs = startPositionMs.coerceAtLeast(0L)
         errorLabel?.visibility = View.GONE
-        // Time buffer for CDN hiccups, but bounded by bytes (PlaybackTuning):
-        // 45 s of a high-bitrate 4K stream is hundreds of MB and killed the
-        // process on RK3576/TV boxes with 4K movies.
+        // Time buffer for CDN hiccups, bounded by bytes in PlaybackTuning so a
+        // high-bitrate 4K stream cannot allocate hundreds of MB. minBufferMs
+        // is kept short (6 s / 4 s low-RAM): with the byte target, a longer
+        // refill threshold than the budget can hold made the player stop
+        // loading at the cap and stall every few seconds.
         val lowRam = PlaybackTuning.isLowRamDevice(this)
         val loadControl = PlaybackTuning.loadControl(
             context = this,
-            minBufferMs = if (lowRam) 8_000 else 15_000,
+            minBufferMs = if (lowRam) 4_000 else 6_000,
             maxBufferMs = if (lowRam) 25_000 else 45_000,
             playbackBufferMs = 1_200,
-            afterRebufferMs = 3_000
+            afterRebufferMs = if (lowRam) 2_000 else 3_000
         )
         val exo = try {
             // Same device tuning as the IPTV player: hardware decoders first,

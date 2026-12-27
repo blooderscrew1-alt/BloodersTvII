@@ -32,6 +32,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -73,7 +74,8 @@ fun TmdbEmbedDetailScreen(
     repository: UnlimplayRepository,
     primaryColor: Color,
     onPlayed: (UnlimplayMedia) -> Unit = {},
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    unifiedLaunch: Boolean = false
 ) {
     val context = LocalContext.current
     val playerConfigStore = remember { TmdbEmbedConfigStore(context.applicationContext) }
@@ -82,6 +84,7 @@ fun TmdbEmbedDetailScreen(
     var allEpisodes by remember { mutableStateOf<List<UnlimplayEpisode>>(emptyList()) }
     var selectedSeason by remember { mutableIntStateOf(1) }
     var loading by remember { mutableStateOf(media.type != UnlimplayType.MOVIE) }
+    val watchedWebEpisodes by WebEpisodeWatchStore.watched.collectAsState()
 
     LaunchedEffect(media.id, media.type) {
         if (media.type == UnlimplayType.MOVIE) return@LaunchedEffect
@@ -153,10 +156,27 @@ fun TmdbEmbedDetailScreen(
         context.startActivity(intent)
     }
 
-    fun play(season: Int? = null, episode: Int? = null) {
+    fun play(
+        season: Int? = null,
+        episode: Int? = null,
+        onLaunched: (() -> Unit)? = null
+    ) {
         onPlayed(media)
         val currentSeason = season ?: selectedSeason
         val currentEpisode = episode ?: 1
+        if (media.type != UnlimplayType.MOVIE) {
+            // Native playback does not go through PlayerWebActivity, so mark
+            // the chosen episode here as well (feeds the VISTO badge).
+            WebEpisodeWatchStore.mark(
+                context,
+                WebEpisodeWatchStore.key(
+                    source.id,
+                    media.id.toString(),
+                    currentSeason,
+                    currentEpisode
+                )
+            )
+        }
         val queue = if (media.type == UnlimplayType.MOVIE) emptyList() else allEpisodes
         val urls = queue.map { source.embedUrl(media, it.season, it.episode) }
         val titles = queue.map { "${media.title} T${it.season}E${it.episode}" }
@@ -182,21 +202,26 @@ fun TmdbEmbedDetailScreen(
             val directReferer = source.baseUrl + "/"
             scope.launch {
                 val direct = withContext(Dispatchers.IO) {
-                    NativeHlsResolver.resolveTmdbEmbedAll(
-                        embedUrl,
-                        directReferer,
-                        PlaybackTuning.nativePlayerLimits(context.applicationContext)
-                    )
+                    try {
+                        NativeHlsResolver.resolveTmdbEmbedAll(
+                            embedUrl,
+                            directReferer,
+                            PlaybackTuning.nativePlayerLimits(context.applicationContext)
+                        )
+                    } catch (_: Throwable) {
+                        emptyList()
+                    }
                 }
-                if (direct.isNotEmpty()) {
-                    NativeHlsActivity.launch(
-                        context,
-                        direct,
-                        label,
-                        refreshPage = embedUrl,
-                        refreshReferer = directReferer,
-                        refreshMode = NativeHlsActivity.REFRESH_TMDB
-                    )
+                val started = direct.isNotEmpty() && NativeHlsActivity.launch(
+                    context,
+                    direct,
+                    label,
+                    refreshPage = embedUrl,
+                    refreshReferer = directReferer,
+                    refreshMode = NativeHlsActivity.REFRESH_TMDB
+                )
+                if (started) {
+                    onLaunched?.invoke()
                 } else {
                     Toast.makeText(
                         context,
@@ -204,10 +229,22 @@ fun TmdbEmbedDetailScreen(
                         Toast.LENGTH_SHORT
                     ).show()
                     openEmbed(embedUrl, label, urls, titles, keys, index)
+                    onLaunched?.invoke()
                 }
             }
         } else {
             openEmbed(embedUrl, label, urls, titles, keys, index)
+            onLaunched?.invoke()
+        }
+    }
+
+    // From the unified search a movie starts playing immediately (even when
+    // the embed has to be resolved first); a series only shows its list.
+    var autoStarted by remember(media.id) { mutableStateOf(false) }
+    LaunchedEffect(media.id, unifiedLaunch) {
+        if (unifiedLaunch && media.type == UnlimplayType.MOVIE && !autoStarted) {
+            autoStarted = true
+            play(onLaunched = onBack)
         }
     }
 
@@ -246,7 +283,21 @@ fun TmdbEmbedDetailScreen(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
+            if (unifiedLaunch && media.type == UnlimplayType.MOVIE) {
+                item {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(
+                            color = primaryColor,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Abriendo reproductor...", color = Color(0xFF8F9DAA), fontSize = 11.sp)
+                    }
+                }
+            }
+
+            if (!unifiedLaunch) item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     val posterRequest = rememberSizedImageRequest(media.posterUrl, 100.dp, 145.dp)
                     AsyncImage(
@@ -386,6 +437,30 @@ fun TmdbEmbedDetailScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
+                            if (watchedWebEpisodes.contains(
+                                    WebEpisodeWatchStore.key(
+                                        source.id,
+                                        media.id.toString(),
+                                        episode.season,
+                                        episode.episode
+                                    )
+                                )
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(primaryColor.copy(alpha = 0.22f))
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "VISTO",
+                                        color = primaryColor,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
                             Icon(
                                 Icons.Default.PlayArrow,
                                 null,

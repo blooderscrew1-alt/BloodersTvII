@@ -574,10 +574,15 @@ object NativeHlsResolver {
         val links = mutableListOf<ResolvedLink>()
         val cleanConfig = cleanHtml?.let { extractTukiDataConfig(it) }
         val headerObj = cleanConfig?.optJSONObject("headers")
-        val directReferer = headerObj?.optString("Referer").orEmpty().trim()
+        val directReferer = headerString(headerObj, "Referer", "referer", "Referrer")
             .ifBlank { originReferer }
-        val directUa = headerObj?.optString("User-Agent").orEmpty().trim()
-            .ifBlank { UA }
+        val directUa = headerString(
+            headerObj,
+            "User-Agent",
+            "user-agent",
+            "userAgent",
+            "User_Agent"
+        ).ifBlank { UA }
         val proxy = cleanConfig?.optString("cleanUrl").orEmpty().trim()
             .ifBlank { edge?.optString("stream").orEmpty().trim() }
         if (proxy.startsWith("http", true)) {
@@ -598,6 +603,30 @@ object NativeHlsResolver {
             }
         }
         return links.distinctBy { it.url }
+    }
+
+    /**
+     * Reads a header value from the clean-player `headers` object ignoring the
+     * key case: some mirrors send `referer`/`user-agent` in lowercase, which
+     * earlier made the native player use the fallback headers and get a 403
+     * from the CDN.
+     */
+    private fun headerString(headers: JSONObject?, vararg keys: String): String {
+        if (headers == null) return ""
+        for (key in keys) {
+            val value = headers.optString(key).trim()
+            if (value.isNotBlank() && value != "null") return value
+        }
+        val wanted = keys.map { it.lowercase().replace("_", "-") }.toSet()
+        val names = headers.keys()
+        while (names.hasNext()) {
+            val name = names.next()
+            if (name.lowercase().replace("_", "-") in wanted) {
+                val value = headers.optString(name).trim()
+                if (value.isNotBlank() && value != "null") return value
+            }
+        }
+        return ""
     }
 
     /** Parses `data-config="..."` (JSON encoded with HTML entities) of a clean-player page. */

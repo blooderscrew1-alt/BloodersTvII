@@ -71,7 +71,8 @@ fun VimeusDetailScreen(
     repository: VimeusRepository,
     primaryColor: Color,
     onPlayed: (VimeusMedia) -> Unit = {},
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    unifiedLaunch: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -165,6 +166,18 @@ fun VimeusDetailScreen(
         context.startActivity(intent)
     }
 
+    // From the unified search a movie starts playing immediately; a series
+    // only shows its season/episode list (no poster/synopsis block).
+    val episodesOnly = unifiedLaunch && media.type != VimeusType.MOVIE
+    var autoStarted by remember(media.id) { mutableStateOf(false) }
+    LaunchedEffect(media.id, unifiedLaunch) {
+        if (unifiedLaunch && media.type == VimeusType.MOVIE && !autoStarted) {
+            autoStarted = true
+            play()
+            onBack()
+        }
+    }
+
     val seasons = remember(episodes) { episodes.map { it.season }.distinct().sorted() }
     val seasonEpisodes = remember(episodes, selectedSeason) {
         episodes.filter { it.season == selectedSeason }
@@ -215,7 +228,7 @@ fun VimeusDetailScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            item {
+            if (!episodesOnly) item {
                 Row {
                     Box(
                         modifier = Modifier
@@ -270,7 +283,7 @@ fun VimeusDetailScreen(
                 }
             }
 
-            item {
+            if (!episodesOnly) item {
                 Text(
                     text = if (media.type == VimeusType.MOVIE) "Reproducir" else "Temporadas y episodios",
                     color = Color.White,
@@ -279,7 +292,7 @@ fun VimeusDetailScreen(
                 )
             }
 
-            item {
+            if (!episodesOnly) item {
                 Button(
                     onClick = { play() },
                     colors = ButtonDefaults.buttonColors(

@@ -69,7 +69,8 @@ fun UnlimplayDetailScreen(
     repository: UnlimplayRepository,
     primaryColor: Color,
     onPlayed: (UnlimplayMedia) -> Unit = {},
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    unifiedLaunch: Boolean = false
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -177,6 +178,18 @@ fun UnlimplayDetailScreen(
         context.startActivity(intent)
     }
 
+    // From the unified search a movie starts playing immediately; a series
+    // only shows its season/episode list (no poster/synopsis block).
+    val episodesOnly = unifiedLaunch && media.type != UnlimplayType.MOVIE
+    var autoStarted by remember(media.id) { mutableStateOf(false) }
+    LaunchedEffect(media.id, unifiedLaunch) {
+        if (unifiedLaunch && media.type == UnlimplayType.MOVIE && !autoStarted) {
+            autoStarted = true
+            play()
+            onBack()
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -222,7 +235,7 @@ fun UnlimplayDetailScreen(
             contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
+            if (!episodesOnly) item {
                 Row {
                     Box(
                         modifier = Modifier
@@ -276,7 +289,7 @@ fun UnlimplayDetailScreen(
                 }
             }
 
-            item {
+            if (!episodesOnly) item {
                 Button(
                     onClick = {
                         if (media.type == UnlimplayType.MOVIE) play() else play(selectedSeason, 1)

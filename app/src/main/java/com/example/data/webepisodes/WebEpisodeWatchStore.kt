@@ -14,6 +14,7 @@ object WebEpisodeWatchStore {
     const val PROVIDER_NSR = "nsr"
     const val PROVIDER_VIMEUS = "vimeus"
     const val PROVIDER_UNLIMPLAY = "unlimplay"
+    const val PROVIDER_NOVATV = "novatv"
 
     private const val PREFS_NAME = "blooders_tv_prefs"
     private const val KEY_WATCHED = "watched_web_episodes"

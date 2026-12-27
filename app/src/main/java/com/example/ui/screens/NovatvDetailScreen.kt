@@ -34,6 +34,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +58,7 @@ import com.example.data.novatv.Novatv
 import com.example.data.novatv.NovatvCard
 import com.example.data.novatv.NovatvDetail
 import com.example.data.novatv.NovatvEpisode
+import com.example.data.webepisodes.WebEpisodeWatchStore
 import com.example.ui.components.NovatvBadgeColor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -72,9 +75,12 @@ fun NovatvDetailScreen(
     primaryColor: Color,
     onPlay: (PlaylistItem) -> Unit,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    unifiedLaunch: Boolean = false
 ) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val watchedWebEpisodes by WebEpisodeWatchStore.watched.collectAsState()
     var detail by remember(card.id) { mutableStateOf<NovatvDetail?>(null) }
     var loadingDetail by remember(card.id) { mutableStateOf(true) }
     var detailError by remember(card.id) { mutableStateOf<String?>(null) }
@@ -108,7 +114,7 @@ fun NovatvDetailScreen(
     val seasons = detail?.seasons ?: emptyList()
     val seriesLike = currentCard.isSeriesLike || episodes.isNotEmpty()
 
-    fun startPlay(episode: NovatvEpisode?) {
+    fun startPlay(episode: NovatvEpisode?, onLaunched: (() -> Unit)? = null) {
         if (resolving) return
         resolving = true
         playError = null
@@ -142,6 +148,7 @@ fun NovatvDetailScreen(
                         backupStreams = stream.backups.map { StreamCandidate(it.url, it.headers) }
                     )
                 )
+                onLaunched?.invoke()
             } catch (e: Throwable) {
                 playError = e.message?.takeIf { it.isNotBlank() }
                     ?: "No se pudo reproducir este título de Magis."
@@ -164,6 +171,16 @@ fun NovatvDetailScreen(
             } finally {
                 if (selectedSeason == season) loadingEpisodes = false
             }
+        }
+    }
+
+    // From the unified search a movie starts playing as soon as its stream is
+    // resolved; a series only shows the season/episode list.
+    var autoStarted by remember(card.id) { mutableStateOf(false) }
+    LaunchedEffect(detail, unifiedLaunch) {
+        if (unifiedLaunch && detail != null && !seriesLike && !autoStarted) {
+            autoStarted = true
+            startPlay(null) { onBack() }
         }
     }
 
@@ -199,7 +216,25 @@ fun NovatvDetailScreen(
             }
         }
 
-        item(key = "info") {
+        if (unifiedLaunch && !seriesLike) {
+            item(key = "unified_opening") {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    CircularProgressIndicator(
+                        color = primaryColor,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (resolving) "Resolviendo..." else "Abriendo reproductor...",
+                        color = Color(0xFF8F9DAA),
+                        fontSize = 11.sp
+                    )
+                }
+            }
+        }
+
+        if (!unifiedLaunch) item(key = "info") {
             Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 Box(
                     modifier = Modifier
@@ -393,6 +428,13 @@ fun NovatvDetailScreen(
                         MutableInteractionSource()
                     }
                     val focused by interaction.collectIsFocusedAsState()
+                    val watchKey = WebEpisodeWatchStore.key(
+                        WebEpisodeWatchStore.PROVIDER_NOVATV,
+                        card.id,
+                        episode.season,
+                        episode.episode
+                    )
+                    val watched = watchedWebEpisodes.contains(watchKey)
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -406,7 +448,11 @@ fun NovatvDetailScreen(
                             )
                             .focusable(interactionSource = interaction)
                             .clickable(interactionSource = interaction, indication = null) {
-                                startPlay(episode)
+                                WebEpisodeWatchStore.mark(context, watchKey)
+                                startPlay(
+                                    episode,
+                                    onLaunched = if (unifiedLaunch) ({ onBack() }) else null
+                                )
                             }
                             .padding(horizontal = 12.dp, vertical = 9.dp)
                     ) {
@@ -442,6 +488,22 @@ fun NovatvDetailScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                        }
+                        if (watched) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(primaryColor.copy(alpha = 0.22f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "VISTO",
+                                    color = primaryColor,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
                         }
                         if (resolving) {
                             CircularProgressIndicator(

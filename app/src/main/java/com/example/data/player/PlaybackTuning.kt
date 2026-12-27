@@ -58,6 +58,15 @@ object PlaybackTuning {
     private const val NORMAL_BUFFER_BYTES = 64L * MIB
     private const val LOW_RAM_BUFFER_BYTES = 24L * MIB
     private const val MIN_BUFFER_BYTES = 12L * MIB
+    // With time prioritised over the byte target (see loadControl), the loader
+    // may overshoot that target only while the forward buffer is below
+    // minBufferMs. Keeping minBuffer small (and the back buffer short) bounds
+    // that overshoot to ~5-8 s of bitrate instead of 45-60 s, while still
+    // letting the buffer fill up to maxBufferMs when memory allows.
+    private const val NORMAL_MIN_BUFFER_CAP_MS = 8_000
+    private const val LOW_RAM_MIN_BUFFER_CAP_MS = 5_000
+    private const val NORMAL_BACK_BUFFER_MS = 2_000
+    private const val LOW_RAM_BACK_BUFFER_MS = 1_000
 
     /** HEVC, AV1 and VP9 are the codecs used by 4K streaming panels. */
     private const val MIME_HEVC = "video/hevc"
@@ -100,7 +109,14 @@ object PlaybackTuning {
         val playbackBufferMs: Int,
         val afterRebufferMs: Int,
         val backBufferMs: Int,
-        val targetBufferBytes: Int
+        val targetBufferBytes: Int,
+        val lowRam: Boolean,
+        /**
+         * True so the byte target never starves playback: when the buffer
+         * falls below minBufferMs the loader continues even if the byte
+         * budget is already spent (bounded overshoot of minBufferMs).
+         */
+        val prioritizeTimeOverSize: Boolean
     )
 
     /**
@@ -136,8 +152,10 @@ object PlaybackTuning {
             maxBufferMs = safeMax,
             playbackBufferMs = safePlayback,
             afterRebufferMs = safeAfter,
-            backBufferMs = if (lowRam) 5_000 else 10_000,
-            targetBufferBytes = budget.toInt()
+            backBufferMs = if (lowRam) LOW_RAM_BACK_BUFFER_MS else NORMAL_BACK_BUFFER_MS,
+            targetBufferBytes = budget.toInt(),
+            lowRam = lowRam,
+            prioritizeTimeOverSize = true
         )
     }
 
@@ -146,11 +164,18 @@ object PlaybackTuning {
             ?.isLowRamDevice == true
 
     /**
-     * Load control used by every ExoPlayer instance in the app. Time thresholds
-     * keep playback smooth, while [LoadControlPolicy.targetBufferBytes] caps the
-     * actual memory used; `setPrioritizeTimeOverSizeThresholds(false)` makes
-     * ExoPlayer honour that byte cap instead of filling up to 45-60 s of a 4K
-     * stream regardless of size.
+     * Load control used by every ExoPlayer instance in the app.
+     *
+     * [LoadControlPolicy.targetBufferBytes] bounds sample memory to ~1/8 of
+     * the heap (64 MB / 24 MB low-RAM), but the byte target is only a soft cap:
+     * with `setPrioritizeTimeOverSizeThresholds(false)` a stream whose bitrate
+     * filled that budget before minBufferMs (4K VOD, high-bitrate 1080p on a
+     * small heap) stopped loading at the byte cap, drained to the rebuffer
+     * threshold and stalled again every few seconds; the back buffer made it
+     * worse by keeping the allocator at the cap. Time is now prioritised over
+     * size, the forward overshoot is bounded by capping minBufferMs (5-8 s) and
+     * the back buffer is short (1-2 s), so memory stays bounded while playback
+     * never starves.
      */
     fun loadControl(
         context: Context,
@@ -167,16 +192,22 @@ object PlaybackTuning {
             playbackBufferMs = playbackBufferMs,
             afterRebufferMs = afterRebufferMs
         )
+        val cap = if (policy.lowRam) LOW_RAM_MIN_BUFFER_CAP_MS else NORMAL_MIN_BUFFER_CAP_MS
+        // The rebuffer threshold must never exceed the refill threshold, or a
+        // stream that hit the byte cap could not start again after a stall.
+        val effectiveMin = policy.minBufferMs
+            .coerceAtMost(cap)
+            .coerceAtLeast(policy.afterRebufferMs.coerceAtMost(policy.maxBufferMs))
         return DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                policy.minBufferMs,
+                effectiveMin,
                 policy.maxBufferMs,
                 policy.playbackBufferMs,
                 policy.afterRebufferMs
             )
             .setBackBuffer(policy.backBufferMs, true)
             .setTargetBufferBytes(policy.targetBufferBytes)
-            .setPrioritizeTimeOverSizeThresholds(false)
+            .setPrioritizeTimeOverSizeThresholds(policy.prioritizeTimeOverSize)
             .build()
     }
 
