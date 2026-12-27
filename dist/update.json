@@ -1,8 +1,8 @@
 {
-  "versionCode": 137,
-  "versionName": "3.34",
-  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.34.apk",
-  "sha256": "1e0009fca63fb81ede11367d09373b8775e068db4be1b0de56566159c5110375",
+  "versionCode": 138,
+  "versionName": "3.35",
+  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.35.apk",
+  "sha256": "200937c2f5313d0624d2138c4756ab8d2a800c6ef8bbc348bd9f484e33a0b283",
   "sizeBytes": 12903290,
-  "notes": "Busqueda unificada: una sola ficha por pelicula/serie con todas las fuentes de video (poster a pantalla completa y cuadros de fuente abajo, orden de Ajustes). TukiPlay reproduce con el reproductor nativo. Ajustes contraibles (contraidos por defecto). Menos CPU/IO: historial y sincronizacion del launcher optimizados."
+  "notes": "Busqueda unificada: al elegir una fuente, las peliculas se reproducen directamente (sin ficha intermedia) y las series muestran su lista de temporadas/episodios con etiqueta VISTO. Reproductor nativo: corregidas las pausas cada pocos segundos (buffer prioriza tiempo sobre tamano). TukiPlay: cabeceras del reproductor sin distinguir mayusculas."
 }
