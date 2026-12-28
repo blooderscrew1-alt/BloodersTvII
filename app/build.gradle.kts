@@ -1,4 +1,4 @@
-plugins {
+﻿plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
 }
@@ -41,8 +41,8 @@ android {
     // TV-box installers reject manifest/API combinations they do not know.
     minSdk = 24
     targetSdk = 36
-    versionCode = 140
-    versionName = "3.37"
+    versionCode = 141
+    versionName = "3.38"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 

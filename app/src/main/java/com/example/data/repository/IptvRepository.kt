@@ -170,6 +170,9 @@ class IptvRepository(private val context: Context) {
     val bufferMode: StateFlow<BufferMode> = _bufferMode.asStateFlow()
 
     init {
+        // The Ambilight TextureView fix crashes on Android 14+ (HWUI abort):
+        // drop a stored "true" once so the players and settings stay in sync.
+        com.example.data.player.AmbilightFix.migrateIfUnsupported(context)
         // The web and native-HLS players change this preference from their own
         // activities. Keep the repository's flow in sync when they return.
         prefs.registerOnSharedPreferenceChangeListener(videoFitPrefListener)
@@ -370,7 +373,7 @@ class IptvRepository(private val context: Context) {
         _tvLauncherFavoritesRowEnabled.value =
             prefs.getBoolean("tv_launcher_favorites_row_enabled", true)
         _playerMode.value = prefs.getString("player_mode", "auto") ?: "auto"
-        _ambilightFix.value = prefs.getBoolean("ambilight_fix", false)
+        _ambilightFix.value = com.example.data.player.AmbilightFix.isEnabled(context)
         _nativeMaxQuality.value = prefs.getBoolean(
             com.example.data.player.PlaybackTuning.PREF_NATIVE_MAX_QUALITY,
             false
@@ -1191,8 +1194,9 @@ class IptvRepository(private val context: Context) {
     }
 
     fun setAmbilightFix(enabled: Boolean) {
-        _ambilightFix.value = enabled
-        prefs.edit().putBoolean("ambilight_fix", enabled).apply()
+        val effective = enabled && com.example.data.player.AmbilightFix.isSupported()
+        _ambilightFix.value = effective
+        prefs.edit().putBoolean("ambilight_fix", effective).apply()
     }
 
     fun setNativeMaxQuality(enabled: Boolean) {

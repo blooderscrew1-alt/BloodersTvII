@@ -595,20 +595,27 @@ fun SettingsScreen(
                             text = if (ambilightFix) {
                                 "Modo textura activado"
                             } else {
-                                "Modo textura desactivado"
+                                if (android.os.Build.VERSION.SDK_INT >= 34) {
+                                    "No disponible en Android 14 o superior"
+                                } else {
+                                    "Modo textura desactivado"
+                                }
                             },
                             color = Color.White,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "Usa TextureView en el reproductor HLS. Reinicia la reproducción para aplicar el cambio.",
+                            text = if (android.os.Build.VERSION.SDK_INT >= 34) {
+                                "En Android 14+ los reproductores usan SurfaceView para evitar el cierre espontáneo con buffers de video YUV."
+                            } else "Usa TextureView en el reproductor HLS. Reinicia la reproducción para aplicar el cambio.",
                             color = Color(0xFF8F9DAA),
                             fontSize = 10.sp
                         )
                     }
                     Switch(
                         checked = ambilightFix,
+                        enabled = android.os.Build.VERSION.SDK_INT < 34,
                         onCheckedChange = { repository.setAmbilightFix(it) },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.Black,

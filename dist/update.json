@@ -1,8 +1,8 @@
 {
-  "versionCode": 140,
-  "versionName": "3.37",
-  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.37.apk",
-  "sha256": "7f83379c649e47c8416b0bce9c4d054844ce47c8a4ee777035c3c2d624efd66c",
-  "sizeBytes": 12919718,
-  "notes": "Boton Servidores en el reproductor nativo y en Magis/NovaTV: muestra todos los servidores que ofrece la fuente seleccionada (idioma y servidor en Unlimplay, servidores de TukiPlay resueltos en paralelo, hosts en genericos/TMDB y espejos backupUrls en Magis/NovaTV) y permite cambiar a otro manteniendo la posicion, con failover automatico por el resto de enlaces del servidor elegido."
+  "versionCode": 141,
+  "versionName": "3.38",
+  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.38.apk",
+  "sha256": "1fda83d3386539f751252bf72362a3af9c066cd270721cce0c4094883f71c47b",
+  "sizeBytes": 12919706,
+  "notes": "Corrige el cierre espontaneo del reproductor nativo en Android 14 o superior: el ajuste Fix Ambilight / Captura de Pantalla usaba TextureView y el decodificador de video por hardware entregaba buffers YUV que HWUI no puede liberar (Invalid GrBackendFormat / AHardwareBuffer_Format 21), abortando la app a los pocos segundos de abrir NativeHlsActivity. En Android 14+ los reproductores usan siempre SurfaceView, el ajuste se desactiva y migra automaticamente si estaba activado; en Android 13 y anteriores sigue disponible. Se evita asi el cierre y la pantalla en negro con los dialogos sobre el video."
 }

@@ -210,9 +210,7 @@ class SmartPlayerManager(private val context: Context) {
         val category: String?
     )
 
-    fun isAmbilightFixEnabled(): Boolean =
-        context.getSharedPreferences("blooders_tv_prefs", Context.MODE_PRIVATE)
-            .getBoolean("ambilight_fix", false)
+    fun isAmbilightFixEnabled(): Boolean = AmbilightFix.isEnabled(context)
 
     fun getPlayer(): ExoPlayer {
         if (exoPlayer == null) {

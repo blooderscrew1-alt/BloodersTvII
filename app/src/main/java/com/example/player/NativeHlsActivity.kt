@@ -173,7 +173,9 @@ class NativeHlsActivity : Activity() {
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         val prefs = getSharedPreferences("blooders_tv_prefs", MODE_PRIVATE)
         videoFitMode = VideoFitMode.fromId(prefs.getString("video_fit_mode", "auto"))
-        val ambilightFix = prefs.getBoolean("ambilight_fix", false)
+        // Android 14+ always uses SurfaceView: the TextureView layer aborts in
+        // HWUI's GL backend with the decoder's YUV hardware buffers.
+        val ambilightFix = com.example.data.player.AmbilightFix.isEnabled(this)
         val playerView = if (ambilightFix) {
             LayoutInflater.from(this)
                 .inflate(com.example.R.layout.view_player_texture, null) as PlayerView

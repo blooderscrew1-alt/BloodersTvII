@@ -57,8 +57,7 @@ fun VideoPlayerView(
     // Reading SharedPreferences inside composition performed disk I/O on every
     // recomposition (up to once per second in the fullscreen player).
     val ambilightFix = remember(context) {
-        context.getSharedPreferences("blooders_tv_prefs", 0)
-            .getBoolean("ambilight_fix", false)
+        com.example.data.player.AmbilightFix.isEnabled(context)
     }
     val playerView = remember(ambilightFix, showNativeControls) {
         val view = if (ambilightFix) {
