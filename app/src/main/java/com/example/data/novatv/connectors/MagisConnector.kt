@@ -58,6 +58,10 @@ object MagisConnector {
   private const val SEEDS_TIMEOUT_S = 6L
   private const val SEARCH_CACHE_TTL_MS = 60 * 1000L
   private const val SLB_TTL_MS = 60 * 1000L
+  /** Vida de la lista de semillas en memoria antes de volver a pedirla. */
+  private const val SEEDS_TTL_MS = 10 * 60 * 1000L
+  /** Espera mínima entre descargas del feed tras un fallo de red. */
+  private const val SEEDS_RETRY_MS = 15 * 1000L
 
   private val HOSTS = listOf(
     "edastu.udigkkrc.com", "brkhzs.udigkkrc.com", "mptec.dhkrxuzcy.com",
@@ -65,6 +69,13 @@ object MagisConnector {
     "hinumz.a878kkoyc.com", "krdwvd.swcaw7qx.com", "osuhk.m3x8o50te.com",
     "oogoy.f30c96w8.com"
   )
+
+  /** Solo pruebas: hosts alternativos (admiten http://127.0.0.1:puerto). */
+  @Volatile internal var hostsOverride: List<String>? = null
+  /** Solo pruebas: URL alternativa del feed de semillas. */
+  @Volatile internal var seedsUrlOverride: String? = null
+
+  private fun activeHosts(): List<String> = hostsOverride ?: HOSTS
 
   private val ROOT_CODES = mapOf(
     "featured" to "masnew_featured", "home" to "masnew_featured",
@@ -109,6 +120,14 @@ object MagisConnector {
   private var seedsAt = 0L
   private var seedsLoaded = false
   private val deadSeeds = HashSet<String>()
+  /**
+   * El portal respondió que la sesión caducó. Hay que descargar semillas
+   * frescas antes de seguir usando la lista cacheada.
+   */
+  private var seedsNeedRefresh = false
+  /** Momento del último intento fallido de descargar el feed (evita martillear la red). */
+  private var lastSeedFetchFailAt = 0L
+  private val seedsFetchLock = Any()
   private var hostIndex = 0
   /** Búsquedas recientes (clave "pagina|consulta" -> momento, respuesta). */
   private val searchCache = HashMap<String, Pair<Long, JSONObject>>()
@@ -190,13 +209,20 @@ object MagisConnector {
   // ---------------------------------------------------------------------------
   // Semillas y sesión
   // ---------------------------------------------------------------------------
-  private fun seedKey(s: Seed) = "${s.sn}|${s.userToken.takeLast(6)}"
+  private fun seedKey(s: Seed) = "${s.userId}|${s.sn}|${s.userToken}"
 
-  private fun parseSeeds(raw: String) {
+  /**
+   * Incorpora semillas de [raw]. Con [replace] la lista recibida sustituye a
+   * la que hubiera en memoria (se usa al refrescar desde el feed); si no, se
+   * conservan las vigentes que ya estuvieran cargadas (lectura de la caché).
+   * Las semillas marcadas como caducadas nunca se vuelven a añadir.
+   */
+  private fun parseSeeds(raw: String, replace: Boolean = false) {
     val root = JSONObject(raw)
     val arr = root.optJSONArray("seeds") ?: JSONArray(raw)
     val merged = LinkedHashMap<String, Seed>()
     val nowS = System.currentTimeMillis() / 1000
+    val dead = synchronized(lock) { HashSet(deadSeeds) }
     fun add(a: JSONObject) {
       val seed = Seed(
         trim(a.opt("userId")), trim(a.opt("userToken")), trim(a.opt("sn")).lowercase(),
@@ -205,16 +231,20 @@ object MagisConnector {
       if (seed.userId.isEmpty() || seed.userToken.isEmpty()) return
       if (seed.exp > 0 && seed.exp < nowS + SEED_MIN_LIFE_S) return
       val key = seedKey(seed)
+      if (dead.contains(key)) return
       val prev = merged[key]
       if (prev == null || seed.exp > prev.exp) merged[key] = seed
     }
     for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { add(it) }
-    // conservar también las semillas ya cargadas que sigan vigentes
     synchronized(lock) {
-      for (s in seeds) if (s.exp == 0L || s.exp > nowS + SEED_MIN_LIFE_S) {
-        val k = seedKey(s)
-        if (!merged.containsKey(k)) merged[k] = s
+      if (!replace) {
+        // Conservar también las semillas ya cargadas que sigan vigentes.
+        for (s in seeds) if (s.exp == 0L || s.exp > nowS + SEED_MIN_LIFE_S) {
+          val k = seedKey(s)
+          if (!deadSeeds.contains(k) && !merged.containsKey(k)) merged[k] = s
+        }
       }
+      merged.keys.removeAll { deadSeeds.contains(it) }
       val list = merged.values.sortedByDescending { it.exp }.take(200).toMutableList()
       list.shuffle()
       seeds = list
@@ -228,9 +258,12 @@ object MagisConnector {
     try {
       val arr = JSONArray()
       for (s in seeds) {
+        if (deadSeeds.contains(seedKey(s))) continue
         arr.put(JSONObject().put("userId", s.userId).put("userToken", s.userToken).put("sn", s.sn).put("exp", s.exp))
       }
-      if (arr.length() > 0) Store.saveCachedMagisSeeds(JSONObject().put("seeds", arr).toString())
+      // Se guarda también la lista vacía: si todas caducaron, la caché vieja
+      // no debe resucitar en la siguiente apertura de la app.
+      Store.saveCachedMagisSeeds(JSONObject().put("seeds", arr).toString())
     } catch (_: Throwable) {}
   }
 
@@ -244,30 +277,57 @@ object MagisConnector {
     if (cached.isNotBlank()) try { parseSeeds(cached) } catch (_: Throwable) {}
   }
 
+  private fun hasUsableSeedLocked(): Boolean {
+    val nowS = System.currentTimeMillis() / 1000
+    return seeds.any {
+      !deadSeeds.contains(seedKey(it)) && (it.exp == 0L || it.exp > nowS + SEED_MIN_LIFE_S)
+    }
+  }
+
   private fun fetchSeeds(force: Boolean) {
     loadCachedSeeds()
+    val now = System.currentTimeMillis()
     synchronized(lock) {
-      val fresh = System.currentTimeMillis() - seedsAt < 10 * 60 * 1000L
-      val usable = seeds.any { !deadSeeds.contains(seedKey(it)) && (it.exp == 0L || it.exp > System.currentTimeMillis() / 1000 + SEED_MIN_LIFE_S) }
-      if (!force && fresh && usable) return
+      val fresh = now - seedsAt < SEEDS_TTL_MS
+      val needsNetwork = force || seedsNeedRefresh || !fresh || !hasUsableSeedLocked()
+      if (!needsNetwork) return
+      if (!force && now - lastSeedFetchFailAt < SEEDS_RETRY_MS) return
     }
-    try {
-      val req = Request.Builder().url(SEEDS_URL)
-        .header("User-Agent", "NovaTV/1.0 (Android TV)")
-        .header("Accept", "application/json")
-        .build()
-      client.newBuilder().callTimeout(SEEDS_TIMEOUT_S, TimeUnit.SECONDS).build().newCall(req).execute().use { resp ->
-        val body = resp.body?.string() ?: ""
-        if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
-        parseSeeds(body)
+    // Un solo hilo descarga el feed; los demás esperan y reutilizan el resultado.
+    synchronized(seedsFetchLock) {
+      val now2 = System.currentTimeMillis()
+      synchronized(lock) {
+        val fresh = now2 - seedsAt < SEEDS_TTL_MS
+        val needsNetwork = force || seedsNeedRefresh || !fresh || !hasUsableSeedLocked()
+        if (!needsNetwork) return
+        if (!force && now2 - lastSeedFetchFailAt < SEEDS_RETRY_MS) return
       }
-      return
-    } catch (_: Throwable) {}
-    // Respaldo: semillas empaquetadas en el APK (instantánea del mismo JSON público).
-    try {
-      val bundled = Assets.text(SEEDS_ASSET)
-      synchronized(lock) { if (seeds.isEmpty()) parseSeeds(bundled) }
-    } catch (_: Throwable) {}
+      try {
+        val req = Request.Builder().url(seedsUrlOverride ?: SEEDS_URL)
+          .header("User-Agent", "NovaTV/1.0 (Android TV)")
+          .header("Accept", "application/json")
+          .build()
+        client.newBuilder().callTimeout(SEEDS_TIMEOUT_S, TimeUnit.SECONDS).build().newCall(req).execute().use { resp ->
+          val body = resp.body?.string() ?: ""
+          if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}")
+          // La lista recién descargada es la fuente de verdad: sustituye a la
+          // cacheada, que puede estar llena de semillas ya caducadas.
+          parseSeeds(body, replace = true)
+          synchronized(lock) {
+            seedsNeedRefresh = false
+            lastSeedFetchFailAt = 0L
+          }
+        }
+        return
+      } catch (_: Throwable) {
+        synchronized(lock) { lastSeedFetchFailAt = System.currentTimeMillis() }
+      }
+      // Respaldo: semillas empaquetadas en el APK (instantánea del mismo JSON público).
+      try {
+        val bundled = Assets.text(SEEDS_ASSET)
+        synchronized(lock) { if (seeds.isEmpty()) parseSeeds(bundled) }
+      } catch (_: Throwable) {}
+    }
   }
 
   /**
@@ -397,8 +457,20 @@ object MagisConnector {
 
   private fun invalidateSession(s: MSession, markDead: Boolean) {
     synchronized(lock) {
-      if (markDead && s.seed != null) deadSeeds.add(seedKey(s.seed))
+      if (markDead && s.seed != null) {
+        val key = seedKey(s.seed)
+        deadSeeds.add(key)
+        seeds.removeAll { seedKey(it) == key }
+        // La sesión caducó: la caché local ya no es fiable. El siguiente
+        // intento debe descargar semillas frescas en vez de seguir probando
+        // una a una las caducadas (con una caché grande el error no se iba).
+        seedsNeedRefresh = true
+        persistSeedsLocked()
+      }
       if (session === s || session?.userToken == s.userToken) session = null
+      // Las URLs firmadas (slb) pertenecen a la sesión anterior.
+      slb = null
+      slbAt = 0L
     }
   }
 
@@ -409,8 +481,10 @@ object MagisConnector {
   private fun postToHost(host: String, method: String, payload: String): JSONObject {
     val trace = UUID.randomUUID().toString()
     val meta = md5Hex(trace + CLIENT_META_SALT)
+    val base = if (host.startsWith("http://", true) || host.startsWith("https://", true)) host.trimEnd('/')
+    else "https://$host"
     val req = Request.Builder()
-      .url("https://$host/api/portalCore/$method")
+      .url("$base/api/portalCore/$method")
       .header("apk", APP_ID)
       .header("apkVer", APK_VER_HEADER)
       .header("spkgVer", SPKG_VER)
@@ -449,8 +523,9 @@ object MagisConnector {
 
   private fun postEncrypted(method: String, body: JSONObject): JSONObject {
     val payload = encryptBody(body.toString())
+    val hosts = activeHosts()
     val startHost = synchronized(lock) { hostIndex }
-    val order = HOSTS.indices.map { HOSTS[(startHost + it) % HOSTS.size] }
+    val order = hosts.indices.map { hosts[(startHost + it) % hosts.size] }
     var lastErr: Throwable? = null
     // 1) Primero el host que respondió la última vez (normalmente < 1 s).
     try {
@@ -473,7 +548,7 @@ object MagisConnector {
     val futures = ArrayList<Future<Pair<Int, JSONObject>>>()
     try {
       for (i in 1 until order.size) {
-        val idx = (startHost + i) % HOSTS.size
+        val idx = (startHost + i) % hosts.size
         val host = order[i]
         futures += ecs.submit(Callable { idx to postToHost(host, method, payload) })
       }
@@ -698,8 +773,13 @@ object MagisConnector {
       seedsAt = 0L
       seedsLoaded = false
       deadSeeds.clear()
+      seedsNeedRefresh = false
+      lastSeedFetchFailAt = 0L
       searchCache.clear()
       hostIndex = 0
+      slb = null
+      slbAt = 0L
+      episodeSeries.clear()
     }
   }
 
@@ -1165,18 +1245,33 @@ object MagisConnector {
       .put("seedsTotal", seeds.size)
       .put("seedsUsable", usableSeedLocked() != null)
       .put("seedsDead", deadSeeds.size)
-      .put("host", HOSTS.getOrNull(hostIndex) ?: HOSTS[0])
+      .put("seedsNeedRefresh", seedsNeedRefresh)
+      .put("host", activeHosts().getOrNull(hostIndex) ?: activeHosts().first())
   }
 
-  /** Limpia la sesión en memoria (el usuario puede reintentar desde Ajustes). */
+  /**
+   * Olvida la sesión y las semillas (también la caché en disco) para que el
+   * siguiente intento parta de un feed limpio. El usuario puede reintentar
+   * desde Ajustes sin borrar los datos de la app.
+   */
   fun reset() {
     synchronized(lock) {
       session = null
       deadSeeds.clear()
+      seeds = mutableListOf()
       seedsAt = 0L
+      seedsLoaded = false
+      seedsNeedRefresh = true
+      lastSeedFetchFailAt = 0L
       slb = null
       slbAt = 0L
       episodeSeries.clear()
+      searchCache.clear()
+      hostIndex = 0
+    }
+    try {
+      Store.saveCachedMagisSeeds("")
+    } catch (_: Throwable) {
     }
   }
 }

@@ -1,8 +1,8 @@
 {
-  "versionCode": 141,
-  "versionName": "3.38",
-  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.38.apk",
-  "sha256": "1fda83d3386539f751252bf72362a3af9c066cd270721cce0c4094883f71c47b",
-  "sizeBytes": 12919706,
-  "notes": "Corrige el cierre espontaneo del reproductor nativo en Android 14 o superior: el ajuste Fix Ambilight / Captura de Pantalla usaba TextureView y el decodificador de video por hardware entregaba buffers YUV que HWUI no puede liberar (Invalid GrBackendFormat / AHardwareBuffer_Format 21), abortando la app a los pocos segundos de abrir NativeHlsActivity. En Android 14+ los reproductores usan siempre SurfaceView, el ajuste se desactiva y migra automaticamente si estaba activado; en Android 13 y anteriores sigue disponible. Se evita asi el cierre y la pantalla en negro con los dialogos sobre el video."
+  "versionCode": 142,
+  "versionName": "3.39",
+  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.39.apk",
+  "sha256": "18501431a802fd58fd66d870032c5744108d1f214b251f315008e748f4454160",
+  "sizeBytes": 12919750,
+  "notes": "Magis: el aviso aaa100027 (sesion caducada) ya no se queda pegado hasta borrar los datos de la app. Al caducar la sesion el conector descarta esa semilla, descarga semillas frescas del feed y reintenta en el acto; la cache en disco ya no guarda semillas muertas ni las vuelve a cargar al reiniciar. Se limpia tambien la cache de URLs firmadas al rotar la sesion y magisReset olvida las semillas guardadas. Sin cambios en TV, peliculas ni series."
 }
