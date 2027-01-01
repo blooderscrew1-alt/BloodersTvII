@@ -53,11 +53,15 @@ object MagisConnector {
   private const val LIVE_APP_VERSION = "49902"
   private const val SEEDS_URL = "https://raw.githubusercontent.com/cristianco7/XUPER-HYDRA-PORT-WEBOS/seeds/seeds.json"
   private const val SEEDS_ASSET = "www/data/seeds.json"
-  private const val SESSION_MAX_AGE_MS = 3 * 60 * 60 * 1000L
+  /** LuaTV considera la sesión vigente durante 6 h (`SESSION_MAX_AGE_MS`). */
+  private const val SESSION_MAX_AGE_MS = 6 * 60 * 60 * 1000L
   private const val SEED_MIN_LIFE_S = 10 * 60L
   private const val SEEDS_TIMEOUT_S = 6L
   private const val SEARCH_CACHE_TTL_MS = 60 * 1000L
   private const val SLB_TTL_MS = 60 * 1000L
+  private const val SHARED_EMAIL = "kinoplayer@outlook.es"
+  private const val SHARED_PASSWORD_SALT = "cloudstream"
+  private const val SHARED_PASSWORD_RAW = "Cris2337677"
   /** Vida de la lista de semillas en memoria antes de volver a pedirla. */
   private const val SEEDS_TTL_MS = 10 * 60 * 1000L
   /** Espera mínima entre descargas del feed tras un fallo de red. */
@@ -87,9 +91,16 @@ object MagisConnector {
     "series" to "serie", "anime" to "anime", "kids" to "infantil", "free" to "gratis"
   )
 
-  /** Códigos con los que el portal indica que la sesión/semilla ya no sirve. */
+  /**
+   * Códigos con los que el portal invalida la sesión prestada. La lista sigue
+   * la de `service/magis.js` de LuaTV (SESSION_DEAD). En particular
+   * `aaa100083` («la cuenta ya inició sesión en otro dispositivo») no trae
+   * ninguna palabra clave de login en el texto, así que debe reconocerse por
+   * código: antes se propagaba como error y Magis se quedaba sin catálogo.
+   */
   private val DEAD_CODES = setOf(
-    "aaa100027", "aaa100028", "portal100024", "portal100001", "portal200001"
+    "aaa100027", "aaa100028", "aaa100080", "aaa100082", "aaa100083",
+    "portal100024", "portal100001", "portal200001"
   )
 
   private val LIVE_SALT = byteArrayOf(
@@ -128,6 +139,8 @@ object MagisConnector {
   /** Momento del último intento fallido de descargar el feed (evita martillear la red). */
   private var lastSeedFetchFailAt = 0L
   private val seedsFetchLock = Any()
+  /** Serializa la creación de sesión (activación real, cuenta compartida o semilla). */
+  private val sessionFetchLock = Any()
   private var hostIndex = 0
   /** Búsquedas recientes (clave "pagina|consulta" -> momento, respuesta). */
   private val searchCache = HashMap<String, Pair<Long, JSONObject>>()
@@ -422,28 +435,75 @@ object MagisConnector {
     return MSession(userId, userToken, trim(act.opt("sn")).ifEmpty { sn }.lowercase(), null, System.currentTimeMillis())
   }
 
+  private fun currentSession(): MSession? = synchronized(lock) {
+    session?.takeIf { System.currentTimeMillis() - it.at < SESSION_MAX_AGE_MS }
+  }
+
+  /**
+   * Cuenta compartida de respaldo (v8/login), igual que en `service/magis.js`
+   * de LuaTV. Solo se usa si la activación real del dispositivo no está
+   * disponible; si el portal la rechaza se continúa con las semillas.
+   */
+  private fun loginShared(): MSession? {
+    val body = deviceBase(null)
+    body.put("accountType", "2")
+    body.put("userName", SHARED_EMAIL)
+    body.put("password", md5Hex(SHARED_PASSWORD_RAW + SHARED_PASSWORD_SALT))
+    body.put("type", "1")
+    body.put("macAddr", FIXED_MAC)
+    body.put("areaCode", "")
+    body.put("verificationCode", "")
+    body.put("verificationToken", "")
+    body.put("matadata", "")
+    body.put("signdata", "")
+    body.put("channel", "default")
+    val res = postEncrypted("v8/login", body)
+    val userId = trim(res.opt("userId"))
+    val userToken = trim(res.opt("userToken"))
+    if (userId.isEmpty() || userToken.isEmpty()) return null
+    return MSession(
+      userId, userToken, trim(res.opt("sn")).lowercase(), null, System.currentTimeMillis()
+    )
+  }
+
+  /**
+   * Creación de sesión con el mismo orden que LuaTV (`ensureSession`):
+   *  1. activación real del dispositivo (`v3/snToken` + `v8/active`);
+   *  2. cuenta compartida (`v8/login`);
+   *  3. semilla pública (primero la caché/feed, luego una descarga forzada).
+   *
+   * Las semillas del feed son cuentas compartidas por muchos clientes: en
+   * cuanto otro dispositivo inicia sesión con una, el portal responde
+   * `aaa100083` («la cuenta ya inició sesión en otro dispositivo»). Por eso
+   * se intenta primero una activación propia y, al morir una semilla, el
+   * siguiente intento vuelve a pasar por activación real antes de gastar
+   * otra semilla. Un hilo crea la sesión cada vez; los demás reutilizan.
+   */
   private fun ensureSession(): MSession {
-    val now = System.currentTimeMillis()
-    synchronized(lock) {
-      session?.let { if (now - it.at < SESSION_MAX_AGE_MS) return it }
-    }
-    fetchSeeds(false)
-    synchronized(lock) {
-      session?.let { if (now - it.at < SESSION_MAX_AGE_MS) return it }
-      usableSeedLocked()?.let { seed ->
-        val s = MSession(seed.userId, seed.userToken, seed.sn, seed, System.currentTimeMillis())
-        session = s
-        return s
+    currentSession()?.let { return it }
+    synchronized(sessionFetchLock) {
+      currentSession()?.let { return it }
+      var lastErr: Throwable? = null
+      // 1) Activación real (la que usa LuaTV cuando la IP no está bloqueada).
+      try {
+        val real = activateReal()
+        synchronized(lock) { session = real }
+        return real
+      } catch (e: Throwable) {
+        lastErr = e
       }
-    }
-    // Sin semillas: intentar activación real.
-    return try {
-      val real = activateReal()
-      synchronized(lock) { session = real }
-      real
-    } catch (e: Throwable) {
-      // Última oportunidad: reintentar descargando semillas frescas.
-      fetchSeeds(true)
+      // 2) Cuenta compartida de respaldo.
+      try {
+        val shared = loginShared()
+        if (shared != null) {
+          synchronized(lock) { session = shared }
+          return shared
+        }
+      } catch (e: Throwable) {
+        lastErr = e
+      }
+      // 3) Semillas públicas.
+      try { fetchSeeds(false) } catch (_: Throwable) {}
       synchronized(lock) {
         usableSeedLocked()?.let { seed ->
           val s = MSession(seed.userId, seed.userToken, seed.sn, seed, System.currentTimeMillis())
@@ -451,7 +511,18 @@ object MagisConnector {
           return s
         }
       }
-      throw IllegalStateException("Magis: no hay sesión disponible (${e.message ?: "sin semillas"})")
+      // Última oportunidad: descargar el feed saltándose la caché y la espera.
+      try { fetchSeeds(true) } catch (_: Throwable) {}
+      synchronized(lock) {
+        usableSeedLocked()?.let { seed ->
+          val s = MSession(seed.userId, seed.userToken, seed.sn, seed, System.currentTimeMillis())
+          session = s
+          return s
+        }
+      }
+      throw IllegalStateException(
+        "Magis: no hay sesión disponible (${lastErr?.message ?: "sin semillas"})", lastErr
+      )
     }
   }
 

@@ -43,8 +43,13 @@ class MagisSessionRecoveryTest {
     @Volatile private var feedBody: String = "{\"seeds\":[]}"
 
     private val expiredUsers: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
+    /** Semillas que el portal rechaza porque otro dispositivo ya inició sesión con ellas. */
+    private val otherDeviceUsers: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap())
     private val feedHits = AtomicInteger()
     private val authFailures = AtomicInteger()
+    private val activationHits = AtomicInteger()
+    /** A partir de este intento, `v3/snToken` sí activa una sesión propia (0 = nunca). */
+    @Volatile private var activationFromAttempt: Int = Int.MAX_VALUE
 
     private val keySpec = SecretKeySpec(
         hexToBytes("db5ddfdb869cff5e1beffe1cd37fdadb4f7fdfcdde69dd5b"), "DESede"
@@ -93,23 +98,44 @@ class MagisSessionRecoveryTest {
             return
         }
         val userId = request.optString("userId")
-        val response = if (expiredUsers.contains(userId)) {
-            authFailures.incrementAndGet()
-            // Mismo código y texto que devuelve el portal real.
-            JSONObject().put("returnCode", "aaa100027").put("errorMessage", "登录已过期，请重新登录!")
-        } else {
-            val data = when (method) {
-                "v6/getLiveData" -> JSONObject().put(
-                    "channelList",
-                    JSONArray().put(JSONObject().put("channelCode", "c1").put("name", "Canal 1").put("quality", "1"))
-                )
-                "getNextColumns" -> JSONObject().put(
-                    "recommendList",
-                    JSONArray().put(JSONObject().put("columnId", "1").put("name", "Noticias"))
-                )
-                else -> JSONObject()
+        val response = when {
+            method == "v3/snToken" -> {
+                val n = activationHits.incrementAndGet()
+                if (n >= activationFromAttempt) {
+                    JSONObject().put("returnCode", "0").put("data", JSONObject().put("snToken", "sn-token-real"))
+                } else {
+                    // El portal no activa este dispositivo: el conector debe caer a semillas.
+                    JSONObject().put("returnCode", "0").put("data", JSONObject())
+                }
             }
-            JSONObject().put("returnCode", "0").put("data", data)
+            method == "v8/active" -> JSONObject().put("returnCode", "0").put(
+                "data",
+                JSONObject().put("userId", "real-user").put("userToken", "real-token").put("sn", "real-sn")
+            )
+            expiredUsers.contains(userId) -> {
+                authFailures.incrementAndGet()
+                // Mismo código y texto que devuelve el portal real.
+                JSONObject().put("returnCode", "aaa100027").put("errorMessage", "登录已过期，请重新登录!")
+            }
+            otherDeviceUsers.contains(userId) -> {
+                authFailures.incrementAndGet()
+                // Texto literal del portal cuando la semilla se usa en otro dispositivo.
+                JSONObject().put("returnCode", "aaa100083").put("errorMessage", "您的账号已经在其他设备登录")
+            }
+            else -> {
+                val data = when (method) {
+                    "v6/getLiveData" -> JSONObject().put(
+                        "channelList",
+                        JSONArray().put(JSONObject().put("channelCode", "c1").put("name", "Canal 1").put("quality", "1"))
+                    )
+                    "getNextColumns" -> JSONObject().put(
+                        "recommendList",
+                        JSONArray().put(JSONObject().put("columnId", "1").put("name", "Noticias"))
+                    )
+                    else -> JSONObject()
+                }
+                JSONObject().put("returnCode", "0").put("data", data)
+            }
         }
         respond(ex, response.toString())
     }
@@ -212,5 +238,29 @@ class MagisSessionRecoveryTest {
         assertFalse(saved.contains("primera-user"))
         assertFalse(saved.contains("segunda-user"))
         assertTrue(saved.contains("renovada-user"))
+    }
+
+    /**
+     * Regresión de la captura («aaa100083 您的账号已经在其他设备登录»):
+     * la semilla prestada muere, pero el dispositivo sí puede activar una
+     * sesión propia. El conector debe reconocer el código (no trae palabras
+     * clave de login), descartar la semilla y pasar a la activación real en
+     * vez de mostrar «Error de fuente».
+     */
+    @Test
+    fun seedLoggedInOnAnotherDeviceFallsBackToRealActivation() {
+        otherDeviceUsers.add("prestada-user")
+        feed("prestada")
+        // El primer intento de activación falla; a partir del segundo funciona.
+        activationFromAttempt = 2
+
+        val res = liveChannels()
+
+        assertEquals(1, res.getJSONArray("channels").length())
+        assertEquals("prueba la semilla y luego la activación real", 2, activationHits.get())
+        assertEquals(1, authFailures.get())
+        assertEquals("real-user", MagisConnector.status().getString("userId"))
+        assertFalse(MagisConnector.status().getBoolean("usingSeed"))
+        assertFalse(Store.cachedMagisSeeds().contains("prestada-user"))
     }
 }

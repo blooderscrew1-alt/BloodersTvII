@@ -1,8 +1,8 @@
 {
-  "versionCode": 142,
-  "versionName": "3.39",
-  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.39.apk",
-  "sha256": "18501431a802fd58fd66d870032c5744108d1f214b251f315008e748f4454160",
+  "versionCode": 143,
+  "versionName": "3.40",
+  "apkUrl": "https://raw.githubusercontent.com/blooderscrew1-alt/BloodersTvII/main/dist/BloodersTv-II-v3.40.apk",
+  "sha256": "d0f35fd78c95287c88fb2237c4d401e3af0211b1bebdfd265689840ef548cc25",
   "sizeBytes": 12919750,
-  "notes": "Magis: el aviso aaa100027 (sesion caducada) ya no se queda pegado hasta borrar los datos de la app. Al caducar la sesion el conector descarta esa semilla, descarga semillas frescas del feed y reintenta en el acto; la cache en disco ya no guarda semillas muertas ni las vuelve a cargar al reiniciar. Se limpia tambien la cache de URLs firmadas al rotar la sesion y magisReset olvida las semillas guardadas. Sin cambios en TV, peliculas ni series."
+  "notes": "Magis: corregido el error aaa100083 (la cuenta ya inicio sesion en otro dispositivo) que dejaba la lista de canales vacia y el reproductor con Error de fuente. Igual que LuaTV 1.3.0, el conector ahora intenta primero la activacion real del dispositivo, luego la cuenta compartida y por ultimo las semillas publicas; reconoce aaa100080, aaa100082 y aaa100083 como sesiones muertas y, si una semilla cae, pasa a una activacion propia en vez de mostrar el error. La sesion se renueva cada 6 h. Se comparo el catalogo real de Magis contra LuaTV: las 37 categorias utiles y los 70 canales de la muestra (4 categorias) coinciden en codigo y nombre, por lo que no se agrega una fuente XuperTV duplicada."
 }
