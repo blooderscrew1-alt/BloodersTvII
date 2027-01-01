@@ -59,6 +59,10 @@ object MagisConnector {
   private const val SEEDS_TIMEOUT_S = 6L
   private const val SEARCH_CACHE_TTL_MS = 60 * 1000L
   private const val SLB_TTL_MS = 60 * 1000L
+  /** Un CDN de VOD sano se recuerda para que la siguiente película arranque sin sondear. */
+  private const val VOD_CDN_GOOD_TTL_MS = 3 * 60 * 1000L
+  /** Tiempo máximo esperando al primer CDN sano antes de caer al orden original. */
+  private const val VOD_CDN_PROBE_MS = 2_000L
   private const val SHARED_EMAIL = "kinoplayer@outlook.es"
   private const val SHARED_PASSWORD_SALT = "cloudstream"
   private const val SHARED_PASSWORD_RAW = "Cris2337677"
@@ -120,6 +124,14 @@ object MagisConnector {
     .retryOnConnectionFailure(true)
     .build()
 
+  /** Cliente corto para descartar CDN muertos (403/timeout/TLS) sin retrasar el arranque. */
+  private val vodProbeClient = client.newBuilder()
+    .connectTimeout(1_200, TimeUnit.MILLISECONDS)
+    .readTimeout(1_800, TimeUnit.MILLISECONDS)
+    .callTimeout(2_000, TimeUnit.MILLISECONDS)
+    .retryOnConnectionFailure(false)
+    .build()
+
   private data class Seed(val userId: String, val userToken: String, val sn: String, val exp: Long)
   private data class MSession(val userId: String, val userToken: String, val sn: String, val seed: Seed?, val at: Long)
 
@@ -146,6 +158,11 @@ object MagisConnector {
   private val searchCache = HashMap<String, Pair<Long, JSONObject>>()
   private var slb: JSONObject? = null
   private var slbAt = 0L
+  /** Base del último CDN que respondió 2xx y cuándo se comprobó. */
+  private var vodGoodBase = ""
+  private var vodGoodAt = 0L
+  /** Bases que fallaron en la última sonda; se posponen mientras el CDN bueno siga vigente. */
+  private val vodBadBases = HashMap<String, Long>()
   /** Mapa id de episodio ("portal_<id>") -> contentId de la temporada/serie para startPlayVOD. */
   private val episodeSeries = HashMap<String, String>()
 
@@ -850,6 +867,9 @@ object MagisConnector {
       hostIndex = 0
       slb = null
       slbAt = 0L
+      vodGoodBase = ""
+      vodGoodAt = 0L
+      vodBadBases.clear()
       episodeSeries.clear()
     }
   }
@@ -1067,6 +1087,131 @@ object MagisConnector {
     .put("App", APP_ID)
     .put("App-Version", APK_VERSION)
 
+  private fun candidateBase(candidate: JSONObject): String {
+    val url = trim(candidate.opt("url"))
+    val cut = url.indexOf("/vod/")
+    return if (cut > 0) url.substring(0, cut) else url
+  }
+
+  /**
+   * Comprueba un CDN con una petición Range mínima (1 KB). Un 2xx confirma
+   * que el host, el TLS y la firma `Content-Auth`/`Content-License` sirven
+   * para esta sesión; 403, error TLS o timeout lo descartan.
+   */
+  private fun probeVodCandidate(candidate: JSONObject): Long? {
+    val url = trim(candidate.opt("url"))
+    if (url.isEmpty()) return null
+    val headers = candidate.optJSONObject("headers") ?: JSONObject()
+    val builder = Request.Builder().url(url).get()
+      .header("Accept-Encoding", "identity")
+      .header("Range", "bytes=0-1023")
+    for (k in headers.keys()) {
+      val v = trim(headers.opt(k))
+      if (k.isNotBlank() && v.isNotEmpty()) builder.header(k, v)
+    }
+    val started = System.nanoTime()
+    return try {
+      vodProbeClient.newCall(builder.build()).execute().use { resp ->
+        if (!resp.isSuccessful) return null
+        val source = resp.body?.source() ?: return null
+        val buffer = ByteArray(1024)
+        if (source.read(buffer, 0, buffer.size) <= 0) return null
+        (System.nanoTime() - started) / 1_000_000L
+      }
+    } catch (_: Throwable) {
+      // Un CDN caído no debe impedir reproducir: simplemente se pospone.
+      null
+    }
+  }
+
+  /**
+   * Pone delante el CDN de VOD que de verdad responde. El portal devuelve
+   * varios espejos, pero no todos sirven: en la práctica los dos primeros
+   * pueden contestar 403 y el siguiente sí reproducir. Antes ExoPlayer tenía
+   * que fallar dos veces y saltar de espejo en espejo hasta el tercero, lo que
+   * se percibía como «hasta el tercer intento». Aquí se sondean los espejos en
+   * paralelo (solo cabeceras + 1 KB), se elige el primero sano y se guarda su
+   * base unos minutos para que las siguientes películas arranquen directas.
+   * Si ningún espejo responde a la sonda se conserva el orden original.
+   */
+  internal fun orderVodCandidates(
+    candidates: JSONArray,
+    probe: (JSONObject) -> Long? = ::probeVodCandidate
+  ): List<JSONObject> {
+    val list = ArrayList<JSONObject>(candidates.length())
+    for (i in 0 until candidates.length()) candidates.optJSONObject(i)?.let { list.add(it) }
+    if (list.size <= 1) return list
+    val now = System.currentTimeMillis()
+    val cachedBase = synchronized(lock) {
+      if (vodGoodBase.isNotEmpty() && now - vodGoodAt < VOD_CDN_GOOD_TTL_MS) vodGoodBase else ""
+    }
+    if (cachedBase.isNotEmpty()) {
+      val goodIndex = list.indexOfFirst { candidateBase(it) == cachedBase }
+      if (goodIndex >= 0) {
+        val good = list[goodIndex]
+        val rest = list.filterIndexed { index, _ -> index != goodIndex }
+        val (bad, healthy) = rest.partition { item ->
+          synchronized(lock) {
+            val at = vodBadBases[candidateBase(item)] ?: 0L
+            at > 0L && now - at < VOD_CDN_GOOD_TTL_MS
+          }
+        }
+        // Primero el bueno; después los no comprobados y al final los caídos.
+        return listOf(good) + healthy + bad
+      }
+    }
+
+    val pool = Executors.newFixedThreadPool(minOf(4, list.size)) { r ->
+      Thread(r, "magis-vod-probe").apply { isDaemon = true }
+    }
+    val ecs = ExecutorCompletionService<Pair<Int, Long?>>(pool)
+    val futures = ArrayList<Future<Pair<Int, Long?>>>()
+    try {
+      for (i in list.indices) {
+        val index = i
+        futures += ecs.submit(Callable { index to probe(list[index]) })
+      }
+      val failed = HashSet<Int>()
+      val deadline = System.currentTimeMillis() + VOD_CDN_PROBE_MS
+      var winner = -1
+      while (true) {
+        val left = deadline - System.currentTimeMillis()
+        if (left <= 0L) break
+        val future = ecs.poll(left, TimeUnit.MILLISECONDS) ?: break
+        val result = try { future.get() } catch (_: Throwable) { continue }
+        if (result.second != null && result.second!! >= 0L) {
+          winner = result.first
+          break
+        }
+        failed.add(result.first)
+      }
+      if (winner >= 0) {
+        val good = list[winner]
+        val goodBase = candidateBase(good)
+        synchronized(lock) {
+          // Limpia entradas viejas y recuerda qué bases fallaron en esta sonda.
+          val it = vodBadBases.entries.iterator()
+          while (it.hasNext()) {
+            if (now - it.next().value >= VOD_CDN_GOOD_TTL_MS) it.remove()
+          }
+          vodBadBases.remove(goodBase)
+          for (index in failed) {
+            val badBase = candidateBase(list[index])
+            if (badBase != goodBase) vodBadBases[badBase] = now
+          }
+          vodGoodBase = goodBase
+          vodGoodAt = System.currentTimeMillis()
+        }
+        // El ganador primero; se omiten los espejos que ya fallaron durante la sonda.
+        return listOf(good) + list.filterIndexed { index, _ -> index != winner && index !in failed }
+      }
+      return list
+    } finally {
+      for (f in futures) f.cancel(true)
+      pool.shutdownNow()
+    }
+  }
+
   /** Resuelve la URL reproducible de una película/episodio del portal. */
   fun resolveVod(payload: JSONObject): JSONObject {
     val rawId = payload.optString("id", "").ifEmpty { payload.optString("contentId", "") }.trim()
@@ -1101,17 +1246,18 @@ object MagisConnector {
     val slbInfo = getSlbInfo()
     val cdns = vodCdns(slbInfo)
     if (cdns.isEmpty()) throw IllegalStateException("El portal no expuso CDN de VOD libre")
-    val candidates = ArrayList<JSONObject>()
+    val candidates = JSONArray()
     for (cdn in cdns) {
       for (base in cdn.bases) {
-        candidates.add(JSONObject()
+        candidates.put(JSONObject()
           .put("url", base + path)
           .put("headers", headerObj(license, cdn.auth)))
       }
     }
-    val first = candidates[0]
+    val rankedCandidates = orderVodCandidates(candidates)
+    val first = rankedCandidates[0]
     val backups = JSONArray()
-    for (i in 1 until candidates.size) backups.put(candidates[i])
+    for (i in 1 until rankedCandidates.size) backups.put(rankedCandidates[i])
     return JSONObject()
       .put("ok", true)
       .put("url", first.getString("url"))
@@ -1336,6 +1482,9 @@ object MagisConnector {
       lastSeedFetchFailAt = 0L
       slb = null
       slbAt = 0L
+      vodGoodBase = ""
+      vodGoodAt = 0L
+      vodBadBases.clear()
       episodeSeries.clear()
       searchCache.clear()
       hostIndex = 0
